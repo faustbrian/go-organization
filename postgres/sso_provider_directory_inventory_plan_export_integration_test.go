@@ -6,8 +6,9 @@ package postgres
 // representative external-package integration test.
 func SSOProviderDirectoryInventoryPlanSQL() map[string]string {
 	return map[string]string{
-		"source":     selectProviderDirectoryInventorySourceSQL,
-		"membership": selectProviderDirectoryMembershipInventorySQL,
-		"team":       selectProviderDirectoryTeamInventorySQL,
+		"source":       selectProviderDirectoryInventorySourceSQL,
+		"membership":   selectProviderDirectoryMembershipInventorySQL,
+		"team":         selectProviderDirectoryTeamInventorySQL,
+		"installation": requireProviderDirectoryInventoryInstallationSQL,
 	}
 }

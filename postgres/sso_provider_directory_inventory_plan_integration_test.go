@@ -15,6 +15,7 @@ import (
 
 	organizationpg "github.com/faustbrian/go-organization/postgres"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // The real optional guards and concurrent partial indexes come from the owning
@@ -150,8 +151,100 @@ func TestSSOProviderDirectoryInventoryRepresentativePlans(t *testing.T) {
 		slices.Sort(samples[:])
 		t.Logf("query=%s three warm native round trips p50=%s max=%s; transfer/decoding included; setup/acquisition/EXPLAIN excluded", name, samples[1], samples[2])
 	}
+	measureWork := func(name, query string, args []any, want [][]any, requiredIndex string) {
+		t.Helper()
+		if query == "" {
+			t.Fatal("missing actual protected inventory SQL", name)
+		}
+		codecs := pgtype.NewMap()
+		values, oids, formats := make([][]byte, len(args)), make([]uint32, len(args)), make([]int16, len(args))
+		for i, arg := range args {
+			switch arg.(type) {
+			case string:
+				oids[i] = pgtype.TextOID
+			case []byte:
+				oids[i] = pgtype.ByteaOID
+			case int64:
+				oids[i] = pgtype.Int8OID
+			default:
+				t.Fatalf("unexpected protected inventory Work scalar %T", arg)
+			}
+			formats[i] = pgtype.BinaryFormatCode
+			var err error
+			values[i], err = codecs.Encode(oids[i], formats[i], arg, make([]byte, 0))
+			if err != nil {
+				t.Fatal("encode actual protected inventory Work scalar", err)
+			}
+		}
+		queryRows := func(statement string) pgx.Rows {
+			return pgx.RowsFromResultReader(codecs, connection.Conn().PgConn().ExecParams(f.ctx, statement, values, oids, formats, nil))
+		}
+		wire, err := pgx.CollectExactlyOneRow(queryRows("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) "+query), pgx.RowTo[[]byte])
+		if err != nil {
+			t.Fatal("explain actual protected inventory statement", name, err)
+		}
+		var report []struct {
+			Plan directoryMembershipPlan
+			MS   float64 `json:"Execution Time"`
+		}
+		var access []struct {
+			Plan directoryTeamRoleAttributionIndexPlan
+		}
+		if err := json.Unmarshal(wire, &report); err != nil || len(report) != 1 {
+			t.Fatal("decode protected inventory plan", err)
+		}
+		plan := report[0].Plan
+		if requiredIndex == "" {
+			for _, relation := range []string{"directory_membership_grants", "directory_team_grants", "provider_role_sources"} {
+				if strings.Contains(string(wire), `"Relation Name": "`+relation+`"`) {
+					t.Fatal("installation catalog check scanned directory history", name, relation)
+				}
+			}
+			if plan.examined() > 1024 || plan.Hits+plan.Reads > 1024 {
+				t.Fatal("installation check exceeded bounded catalog work", name, string(wire))
+			}
+		} else {
+			if err := json.Unmarshal(wire, &access); err != nil || len(access) != 1 {
+				t.Fatal("decode protected inventory access path", err)
+			}
+			if plan.examined() > 1 || plan.Hits+plan.Reads > 512 || !access[0].Plan.exactIndex(requiredIndex, []string{"tenant_id", "organization_id", "provider_id"}) || strings.Contains(string(wire), `"Node Type": "Seq Scan"`) || strings.Contains(string(wire), `"Node Type": "Sort"`) {
+				t.Fatal("protected one-row inventory probe traversed retained history", name, string(wire))
+			}
+		}
+		t.Logf("protected query=%s actual SQL=%s Work OIDs=%v binary formats=%v; strings retain text OID25 including numeric casts, cascade bytea17, page int64 OID20; returned=%d examined=%.0f server=%.3fms plan=%s", name, query, oids, formats, len(want), plan.examined(), report[0].MS, wire)
+		var samples [3]time.Duration
+		for sample := range samples {
+			started := time.Now()
+			got, err := pgx.CollectRows(queryRows(query), rowValues)
+			samples[sample] = time.Since(started)
+			if err != nil || len(got) != len(want) {
+				t.Fatal("protected inventory returned wrong exact cardinality", name, len(got), len(want), err)
+			}
+			for i := range want {
+				if !reflect.DeepEqual(got[i], want[i]) {
+					t.Fatal("protected inventory returned wrong exact fact", name, got[i], want[i])
+				}
+			}
+		}
+		t.Logf("protected query=%s three warm native round trips=%v; decoding/transfer included, binding/setup/acquisition/EXPLAIN excluded; no coordinator or authority-cost claim", name, samples)
+	}
+	measureWork("installation/all-guards-and-indexes", queries["installation"], nil, [][]any{{true}}, "")
+	tx, err := connection.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(f.ctx) })
+	if _, err := tx.Exec(f.ctx, `ALTER TABLE organization.directory_team_grants DISABLE TRIGGER organization_directory_team_provider_inventory_guard`); err != nil {
+		t.Fatal("isolate missing installation guard inside rollback-only transaction", err)
+	}
+	measureWork("installation/disabled-team-guard", queries["installation"], nil, [][]any{{false}}, "")
+	if err := tx.Rollback(f.ctx); err != nil {
+		t.Fatal("restore the transactionally disabled installation guard", err)
+	}
+	measureWork("installation/guard-restored", queries["installation"], nil, [][]any{{true}}, "")
 	sourceArgs := []any{tenant, org, "inventory-dense", cascade, "2", "3"}
 	measure(t, "source/exact", queries["source"], sourceArgs, [][]any{{int32(1)}}, "provider_role_sources_pkey", 1)
+	measureWork("source/exact", queries["source"], sourceArgs, [][]any{{int32(1)}}, "provider_role_sources_pkey")
 	for _, miss := range []struct {
 		name  string
 		index int
@@ -164,6 +257,7 @@ func TestSSOProviderDirectoryInventoryRepresentativePlans(t *testing.T) {
 		args := slices.Clone(sourceArgs)
 		args[miss.index] = miss.value
 		measure(t, "source/"+miss.name, queries["source"], args, nil, "provider_role_sources_pkey", 1)
+		measureWork("source/"+miss.name, queries["source"], args, nil, "provider_role_sources_pkey")
 	}
 	for _, item := range []struct{ name, index string }{
 		{"membership", "organization_directory_membership_provider_inventory"},
@@ -219,6 +313,11 @@ func TestSSOProviderDirectoryInventoryRepresentativePlans(t *testing.T) {
 	sparseScope.ProviderID = "inventory-sparse"
 	measureOwner(sparseScope, 64, 3, 3, false)
 	measureOwner(sparseScope, 4, 3, 1, true)
+	protectedArgs := []any{tenant, org, "inventory-dense", int64(1)}
+	firstMembership := [][]any{{"member", "1", "inventory-07936", "resource-07936", "7"}}
+	firstTeam := [][]any{{"inventory-07936", "group-07936", "engineering", "member", "7", "1"}}
+	measureWork("team/active-prefix-defers-exhaustion", queries["team"], protectedArgs, firstTeam, "organization_directory_team_provider_inventory")
+	measureWork("membership/active-prefix-defers-exhaustion", queries["membership"], protectedArgs, firstMembership, "organization_directory_membership_provider_inventory")
 	for _, item := range []struct{ name, table, index string }{
 		{"team", "directory_team_grants", "organization_directory_team_provider_inventory"},
 		{"membership", "directory_membership_grants", "organization_directory_membership_provider_inventory"},
@@ -229,8 +328,10 @@ func TestSSOProviderDirectoryInventoryRepresentativePlans(t *testing.T) {
 		// Do not vacuum or analyze away the just-retired index entries: the
 		// immediate same-scope tail must stay physically bounded too.
 		measure(t, item.name+"/same-scope-just-retired-tail", queries[item.name], []any{tenant, org, "inventory-dense", 65}, nil, item.index, 65)
+		measureWork(item.name+"/same-scope-protected-empty-tail", queries[item.name], protectedArgs, nil, item.index)
 		if item.name == "team" {
 			measureOwner(selected, 64, 0, 64, true)
+			measureWork("membership/still-defers-after-team-retirement", queries["membership"], protectedArgs, firstMembership, "organization_directory_membership_provider_inventory")
 		} else {
 			measureOwner(selected, 64, 0, 0, false)
 		}

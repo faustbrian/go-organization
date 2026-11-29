@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Require exact empty team and membership inventory under native SSO Work
+  before directory settlement. Missing write guards or invalid indexes deny.
+
 - Add an optional bounded active directory-grant inventory for a permanently
   deleted provider. Fence late grant writes while preserving exact retirement
   and retained history. The observation alone cannot acknowledge cleanup.

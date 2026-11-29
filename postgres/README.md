@@ -941,6 +941,15 @@ currently authorized SSO owner. A retired grant is omitted on the next read;
 its historical row stays intact. An empty list is not a deletion receipt and
 cannot substitute for protected exhaustion inside the original command.
 
+In the registered SSO directory-settlement command, call
+`RequireSSOProviderDirectoryInventoryExhausted` in Apply and final commit.
+Call after the identity and session checks but before taking an organization
+read lock or a provider lock. It takes the organization writer lock, checks
+that both deferred guards and partial indexes are installed, and confirms
+that neither exact active contribution list has any remaining grants.
+The original operator observation must remain valid. The check cannot sign,
+store or apply an acknowledgement on its own.
+
 ## Domain reservation custody
 
 Apply `DomainClaimMigrationSource` after `MigrationSource`, then select identical
