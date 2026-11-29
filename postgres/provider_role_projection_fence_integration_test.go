@@ -206,6 +206,137 @@ func TestAdvanceProviderRoleProjectionPostgres(t *testing.T) {
 	})
 }
 
+func TestProviderRoleProjectionDigestPostgres(t *testing.T) {
+	f := newOrgFixture(t)
+	const tenant identity.TenantID = "org-test-basic"
+	f.create(t, string(tenant))
+	keys, err := keyring.New(map[string][]byte{"projection-digest": make([]byte, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	crypto, err := envelope.NewService(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configured := func(store organizationpg.ProviderRoleProjectionStore) *organizationpg.Repository {
+		t.Helper()
+		repo, err := organizationpg.NewRepositoryWithProviderRoleProjection(f.pool, organizationpg.Config{MaximumDuration: time.Second}, organizationpg.ProviderRoleProjectionConfig{
+			TenantID: tenant, OrganizationID: metadataOrganization, Store: store, Envelope: crypto, KeyReference: "projection-digest",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return repo
+	}
+	first := &providerRoleProjectionDigestStore{digest: [32]byte{1, 2, 3}}
+	second := &providerRoleProjectionDigestStore{digest: [32]byte{3, 2, 1}}
+	firstRepo, secondRepo := configured(first), configured(second)
+	readerStore := &providerRoleProjectionFenceStore{}
+	readerRepo := configured(readerStore)
+	plainRepo, err := organizationpg.NewRepository(f.pool, organizationpg.Config{MaximumDuration: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantsRepo, err := organizationpg.NewRepositoryWithProviderRoleGrants(f.pool, organizationpg.Config{MaximumDuration: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := [32]byte{}
+	assertFailure := func(digest [32]byte, err error) {
+		t.Helper()
+		if err == nil || digest != zero {
+			t.Fatalf("failed store identity disclosed a positive digest: %x, %v", digest, err)
+		}
+	}
+	for _, repo := range []*organizationpg.Repository{plainRepo, grantsRepo, readerRepo} {
+		digest, err := repo.ProviderRoleProjectionDigest(tenant, metadataOrganization)
+		assertFailure(digest, err)
+		view, err := repo.Read(f.ctx, organization.Query{Operation: organization.Get, TenantID: tenant, OrganizationID: metadataOrganization, ActorID: "owner"})
+		if err != nil || !view.Organization.Active || view.Organization.Version != 1 {
+			t.Fatalf("optional lifecycle identity changed existing reader behavior: %+v, %v", view, err)
+		}
+	}
+
+	// Store identity is immutable configuration, not authority or transport IO.
+	// A closed database makes an accidental SQL dependency fail visibly.
+	if err := f.pool.Shutdown(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("exact_selected_store_identity_without_io", func(t *testing.T) {
+		gotFirst, err := firstRepo.ProviderRoleProjectionDigest(tenant, metadataOrganization)
+		if err != nil || gotFirst != first.digest {
+			t.Fatalf("first selected store identity: %x, %v", gotFirst, err)
+		}
+		gotSecond, err := secondRepo.ProviderRoleProjectionDigest(tenant, metadataOrganization)
+		if err != nil || gotSecond != second.digest || gotSecond == gotFirst {
+			t.Fatalf("different selected store reused another deployment's identity: %x, %v", gotSecond, err)
+		}
+		if first.calls != 1 || second.calls != 1 {
+			t.Fatal("digest did not come directly from each exact selected store")
+		}
+	})
+	t.Run("invalid_or_other_scope_never_reads_identity", func(t *testing.T) {
+		before := first.calls
+		for _, scope := range []organization.CredentialAuthorityQuery{
+			{TenantID: "org-test-scope", OrganizationID: metadataOrganization},
+			{TenantID: tenant, OrganizationID: "other"},
+			{TenantID: tenant},
+			{OrganizationID: metadataOrganization},
+			{TenantID: " invalid", OrganizationID: metadataOrganization},
+			{TenantID: tenant, OrganizationID: "invalid "},
+		} {
+			digest, err := firstRepo.ProviderRoleProjectionDigest(scope.TenantID, scope.OrganizationID)
+			assertFailure(digest, err)
+		}
+		var absent *organizationpg.Repository
+		digest, err := absent.ProviderRoleProjectionDigest(tenant, metadataOrganization)
+		assertFailure(digest, err)
+		digest, err = (&organizationpg.Repository{}).ProviderRoleProjectionDigest(tenant, metadataOrganization)
+		assertFailure(digest, err)
+		if first.calls != before {
+			t.Fatal("denied scope reached the selected store's identity")
+		}
+	})
+	t.Run("zero_or_failed_identity_returns_zero", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			digest [32]byte
+			err    error
+		}{
+			{"zero_without_error", zero, nil},
+			{"zero_with_error", zero, errors.New("store identity unavailable")},
+			{"positive_with_error", [32]byte{9}, errors.New("store identity invalid")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				first.digest, first.err = tc.digest, tc.err
+				before := first.calls
+				digest, err := firstRepo.ProviderRoleProjectionDigest(tenant, metadataOrganization)
+				assertFailure(digest, err)
+				if first.calls != before+1 {
+					t.Fatal("failed store identity was retried or replaced")
+				}
+			})
+		}
+	})
+	for _, store := range []*providerRoleProjectionFenceStore{&first.providerRoleProjectionFenceStore, &second.providerRoleProjectionFenceStore, readerStore} {
+		if len(store.epochs) != 0 || store.reads != 0 || store.writes != 0 {
+			t.Fatal("structural store identity performed projection transport IO")
+		}
+	}
+}
+
+type providerRoleProjectionDigestStore struct {
+	providerRoleProjectionFenceStore
+	digest [32]byte
+	err    error
+	calls  int
+}
+
+func (s *providerRoleProjectionDigestStore) LifecycleProjectionDigest() ([32]byte, error) {
+	s.calls++
+	return s.digest, s.err
+}
+
 // Only Advance is meaningful at this external transport boundary. Read/Write
 // counters reject accidentally treating a cached role snapshot as authority.
 type providerRoleProjectionFenceStore struct {

@@ -4,6 +4,8 @@
 
 - Confirm a cache epoch advance against the repository's own selected
   role projection and original PostgreSQL owner observation.
+- Expose the participating store's stable projection identity for its exact
+  tenant and organization, without extending reader-only store requirements.
 
 - Optionally reuse authenticated direct+provider role snapshots for one
   organization while retaining current PostgreSQL authority checks.

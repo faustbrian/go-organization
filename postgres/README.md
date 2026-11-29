@@ -173,6 +173,10 @@ returns that original observation only after a confirmed advance. It does
 not accept a caller-supplied version or store. Fence the observation with
 `RequireCredentialAuthority` in the protected transaction; transport
 confirmation alone is not acknowledgement or authorization.
+If the selected store implements `LifecycleProjectionDigest`,
+`ProviderRoleProjectionDigest` returns its immutable deployment scope without
+database or cache reads. Lifecycle owners bind that scope to retained proof
+so a service using a different projection cannot reuse it.
 
 `OperationService.CreateDynamicRole` and `UpdateDynamicRole` retain one original
 key, chosen role identity, exact organization/role epochs and the complete ordered

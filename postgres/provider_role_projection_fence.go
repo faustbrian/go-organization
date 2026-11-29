@@ -8,6 +8,41 @@ import (
 	organization "github.com/faustbrian/go-organization"
 )
 
+// ProviderRoleProjectionDigest returns the nonzero deployment/cache identity
+// supplied by this repository's exact scoped Store. The store must opt in by
+// implementing LifecycleProjectionDigest() ([32]byte, error), which must return
+// immutable configuration without IO. Reader-only stores need not implement it
+// and retain their existing read behavior.
+//
+// This method performs no SQL or projection transport IO and accepts no caller-
+// supplied identity. The digest binds lifecycle acknowledgements to the selected
+// cache; it grants no authority. Invalid scopes, absent participation, zero
+// identities and store failures return a zero digest and an error.
+func (r *Repository) ProviderRoleProjectionDigest(tenant identity.TenantID, org organization.ID) ([32]byte, error) {
+	zero := [32]byte{}
+	query := organization.CredentialAuthorityQuery{TenantID: tenant, OrganizationID: org}
+	if r == nil || r.pool == nil || query.Validate() != nil {
+		return zero, organization.ErrInvalidInput
+	}
+	if r.roleProjection == nil || r.roleProjection.Store == nil {
+		return zero, organization.ErrUnavailable
+	}
+	if tenant != r.roleProjection.TenantID || org != r.roleProjection.OrganizationID {
+		return zero, organization.ErrForbidden
+	}
+	store, ok := r.roleProjection.Store.(interface {
+		LifecycleProjectionDigest() ([32]byte, error)
+	})
+	if !ok {
+		return zero, organization.ErrUnavailable
+	}
+	digest, err := store.LifecycleProjectionDigest()
+	if err != nil || digest == zero {
+		return zero, organization.ErrUnavailable
+	}
+	return digest, nil
+}
+
 // AdvanceProviderRoleProjection advances only this repository's configured
 // tenant/organization transport to at least the current active owner's policy
 // epoch. It requires healthy PostgreSQL epoch maintenance and reads uncached
