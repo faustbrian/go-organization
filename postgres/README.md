@@ -926,6 +926,21 @@ Use `RequireSSOProviderDirectoryMembershipRemoval` in the original final
 check and propagate every error. Recovery stays with the original command;
 this scoped effect does not acknowledge provider-wide cleanup.
 
+For provider-wide work, install `SSOProviderDirectoryInventoryMigrationSource`
+after the directory membership, team-grant and provider-source deletion
+histories. Its two deferred write guards reject additions, rewrites and deletes
+after the exact permanent source deletion, but allow an unchanged contribution
+to become inactive with its next version. The concurrent partial indexes keep
+ordered reads off retired history. There is no backfill. Install all four steps
+before enabling `ObserveSSOProviderDirectoryInventory`; reconcile an invalid
+index left by an interrupted concurrent build before proceeding.
+
+The observer returns at most 64 active exact grants, teams first, with a
+lookahead indicating more work. It is an internal preparation read for the
+currently authorized SSO owner. A retired grant is omitted on the next read;
+its historical row stays intact. An empty list is not a deletion receipt and
+cannot substitute for protected exhaustion inside the original command.
+
 ## Domain reservation custody
 
 Apply `DomainClaimMigrationSource` after `MigrationSource`, then select identical

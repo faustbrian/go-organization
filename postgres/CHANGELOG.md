@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add an optional bounded active directory-grant inventory for a permanently
+  deleted provider. Fence late grant writes while preserving exact retirement
+  and retained history. The observation alone cannot acknowledge cleanup.
+
 - Remove ordinary membership when its last exact managed directory grant is
   retired in native SSO provider-deletion Work and the retained SCIM policy
   allows removal. Invalidate scoped organization access without disabling the
