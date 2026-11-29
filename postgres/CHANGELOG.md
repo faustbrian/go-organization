@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add a provider deletion authority fence for the original SSO command. The
+  optional source projection retires the exact provider generation and advances
+  its owning organization's version once in the same transaction. An older
+  writer cannot reopen the source. This is not a cleanup acknowledgement.
+
 - Add a same-Work active-membership read for an authenticated tenant/user,
   excluding inactive organizations and rejecting more than 64 matches without
   returning a prefix. The caller owns tenant serialization and SSO policy;

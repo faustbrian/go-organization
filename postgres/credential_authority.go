@@ -87,6 +87,26 @@ WHERE o.tenant_id=$1 AND o.organization_id=$2 AND m.user_id=$3 AND o.state='acti
 // The consumer separately binds these facts to its command, authenticates its
 // credential and enforces current permission policy. This fence grants neither.
 func (r *Repository) RequireCredentialAuthority(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, o organization.CredentialAuthorityObservation) error {
+	return r.requireCredentialAuthority(ctx, w, owner, nil, o)
+}
+
+// RequireProviderDeletionAuthority fences the original organization and actual
+// human member only in the exact provider-delete v1 owner's Apply or final
+// commit check. The immutable command must bind the observed organization.
+// Call after identity/session locks, before provider locks, and propagate every
+// error. Repeated checks retain the original observation and freshness.
+//
+// The organization row uses NO KEY UPDATE, followed by the same membership and
+// scoped-policy SHARE checks as RequireCredentialAuthority. This avoids a SHARE
+// lock upgrade when the deletion projection's deferred trigger advances the
+// organization after final checks. The fence itself performs no writes, owns
+// no transaction and invokes no policy callback; it grants no authentication or
+// permission. The SSO owner must enforce its complete command and current policy.
+func (r *Repository) RequireProviderDeletionAuthority(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, command identity.Command, o organization.CredentialAuthorityObservation) error {
+	return r.requireCredentialAuthority(ctx, w, owner, &command, o)
+}
+
+func (r *Repository) requireCredentialAuthority(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, providerDeletion *identity.Command, o organization.CredentialAuthorityObservation) error {
 	if r == nil || r.pool == nil || ctx == nil || owner == nil {
 		return organization.ErrInvalidInput
 	}
@@ -94,15 +114,23 @@ func (r *Repository) RequireCredentialAuthority(ctx context.Context, w kernel.Wo
 	if o.Validate(q, time.Now().UTC()) != nil {
 		return identity.ForbiddenError{}
 	}
-	b, _, _, err := w.FeatureScope(owner)
-	if err != nil || b.TenantID != o.TenantID || q.ActorID != "" && (b.ActorKind != authorization.SubjectUser || b.ActorID != identity.ActorID(q.ActorID)) {
+	b, feature, lifecycle, err := w.FeatureScope(owner)
+	if err != nil {
 		return identity.ForbiddenError{}
+	}
+	if providerDeletion != nil {
+		if err := w.RequireFeatureExecutionCommand(ctx, owner, *providerDeletion); err != nil {
+			return err
+		}
+	}
+	query, err := credentialAuthorityOrganizationQuery(b, feature, lifecycle, providerDeletion, o)
+	if err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.maximum)
 	defer cancel()
 	var version, credential string
-	rows, err := w.Query(ctx, `SELECT version::text,credential_version::text
-FROM organization.organizations WHERE tenant_id=$1 AND organization_id=$2 AND state='active' FOR SHARE`, string(o.TenantID), string(o.OrganizationID))
+	rows, err := w.Query(ctx, query, string(o.TenantID), string(o.OrganizationID))
 	if err := one(rows, err, &version, &credential); err != nil {
 		return err
 	}
@@ -135,4 +163,45 @@ FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND user
 		return identity.ForbiddenError{}
 	}
 	return nil
+}
+
+func credentialAuthorityOrganizationQuery(b identity.CommandBinding, feature kernel.FeatureRegistration, lifecycle kernel.LifecyclePlan, providerDeletion *identity.Command, o organization.CredentialAuthorityObservation) (string, error) {
+	actor := o.Actor.UserID
+	if b.TenantID != o.TenantID || actor != "" && (b.ActorKind != authorization.SubjectUser || b.ActorID != identity.ActorID(actor)) {
+		return "", identity.ForbiddenError{}
+	}
+	if providerDeletion == nil {
+		return `SELECT version::text,credential_version::text
+FROM organization.organizations WHERE tenant_id=$1 AND organization_id=$2 AND state='active' FOR SHARE`, nil
+	}
+
+	// Match the kernel's closed provider-deletion lifecycle profile, not merely
+	// its operation name: only this successor can defer organization projection
+	// until after all checks (go-identity/postgres/provider_deletion_lifecycle.go).
+	op := identity.FeatureOperation{Owner: "sso", OperationID: "identity.sso.provider.delete", SchemaID: "sso-provider-delete-v1", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
+	descriptor := kernel.ContributorDescriptor{Owner: "sso/postgres", ContractID: "identity.sso.providers", Version: 1}
+	if feature.Operation != op || feature.Contributor != descriptor || b.ValidateFor(op) != nil ||
+		actor == "" || b.UserID != actor || lifecycle.EventType != "enterprise_provider.deletion_requested.v1" ||
+		lifecycle.BeforeVersion == 0 || op.ValidateRecordVersions(lifecycle.BeforeVersion, lifecycle.AfterVersion) != nil {
+		return "", identity.ForbiddenError{}
+	}
+	spec, ok := providerDeletion.Feature()
+	if !ok || spec.Binding != b || spec.Operation != op {
+		return "", identity.ForbiddenError{}
+	}
+	organizations := 0
+	for _, field := range spec.Fields {
+		if field.Name != "organization" {
+			continue
+		}
+		if field.Value.Kind != identity.FeatureText || field.Value.Text != string(o.OrganizationID) {
+			return "", identity.ForbiddenError{}
+		}
+		organizations++
+	}
+	if organizations != 1 {
+		return "", identity.ForbiddenError{}
+	}
+	return `SELECT version::text,credential_version::text
+FROM organization.organizations WHERE tenant_id=$1 AND organization_id=$2 AND state='active' FOR NO KEY UPDATE`, nil
 }
