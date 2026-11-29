@@ -6,13 +6,64 @@ import (
 	"bytes"
 	"errors"
 	"testing"
+	"time"
 
+	identity "github.com/faustbrian/go-identity"
 	organization "github.com/faustbrian/go-organization"
 	organizationpg "github.com/faustbrian/go-organization/postgres"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const projectProviderDeletion = `SELECT organization.project_provider_role_source_deletion($1,$2,$3,$4::numeric,$5::numeric,$6::bytea)`
+
+func TestProviderRoleSourceDeletionObservationFollowsCommittedScope(t *testing.T) {
+	f := providerDeletionFixture(t)
+	repo, err := organizationpg.NewRepository(f.pool, organizationpg.Config{MaximumDuration: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const tenant, provider = "org-test-basic", "scim-origin"
+	observe := func(tenant identity.TenantID, org, provider organization.ID, want bool) {
+		t.Helper()
+		deleted, err := repo.HasSSOProviderDeletion(f.ctx, tenant, org, provider)
+		if err != nil || deleted != want {
+			t.Fatalf("committed deletion for %s/%s/%s = %v, %v; want %v", tenant, org, provider, deleted, err, want)
+		}
+	}
+	observe(tenant, metadataOrganization, provider, false)
+	if _, err := f.pool.Raw().Exec(f.ctx,
+		`SELECT organization.project_provider_role_source($1,$2,$3,1,2,false)`, tenant, string(metadataOrganization), provider); err != nil {
+		t.Fatal(err)
+	}
+	observe(tenant, metadataOrganization, provider, false)
+
+	cascade := bytes.Repeat([]byte{0x31}, 16)
+	args := []any{tenant, string(metadataOrganization), provider, "2", "2", cascade}
+	tx, err := f.pool.Raw().Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(f.ctx) }()
+	if _, err := tx.Exec(f.ctx, projectProviderDeletion, args...); err != nil {
+		t.Fatal(err)
+	}
+	observe(tenant, metadataOrganization, provider, false)
+	if err := tx.Rollback(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	observe(tenant, metadataOrganization, provider, false)
+
+	if _, err := f.pool.Raw().Exec(f.ctx, projectProviderDeletion, args...); err != nil {
+		t.Fatal(err)
+	}
+	observe(tenant, metadataOrganization, provider, true)
+	observe("org-test-scope", metadataOrganization, provider, false)
+	observe(tenant, "other-organization", provider, false)
+	observe(tenant, metadataOrganization, "other-provider", false)
+	if seen, err := repo.HasSSOProviderDeletion(f.ctx, tenant, metadataOrganization, ""); seen || !errors.Is(err, organization.ErrInvalidInput) {
+		t.Fatalf("invalid provider must give no observation: %v, %v", seen, err)
+	}
+}
 
 func providerDeletionFixture(t *testing.T) *orgFixture {
 	t.Helper()

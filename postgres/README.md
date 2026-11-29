@@ -785,6 +785,14 @@ required lock, the attempted retirement fails atomically instead of waiting.
 
 ### Retained role-link retirement after enterprise-provider deletion
 
+`HasSSOProviderDeletion` checks the existing committed tombstone for an exact
+tenant, organization, and provider after the deletion migration. Use a fresh
+lookup for a downstream denial check. False includes absent and ordinarily
+disabled sources and is not authorization; errors must not permit access.
+Mutating consumers capture organization authority before the lookup and
+require that same observation inside their Work, so an in-flight deletion
+cannot be missed by refreshing the organization epoch after the lookup.
+
 `ProviderRoleSourceDeletionMigrationSource` establishes immediate denial, not
 link cleanup. After that history, opt into
 `SSOProviderDeletionRoleRetirementMigrationSource` at three unused increasing

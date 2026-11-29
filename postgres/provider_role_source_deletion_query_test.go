@@ -67,6 +67,8 @@ SELECT 'org-test-basic',$1,'dense-'||n,1,2,true FROM generate_series(1,18000) n`
 	}
 	t.Logf("isolated %s; owners=%d sources=%d dense-org-sources=%d; three tenants, 400 distributed organizations each, five sources per distributed org; no concurrent writers; columns=%s; indexes=%s", engine, owners, sources, dense, columns, indexes)
 
+	measureProviderDeletionObservation(t, f)
+
 	// These are the exact organization statements selected by the authority
 	// reader. The original SHARE remains the predecessor, not a second writer.
 	const ownerQuery = `SELECT version::text,credential_version::text
@@ -170,6 +172,60 @@ FROM organization.provider_role_sources WHERE tenant_id=$1 AND organization_id=$
 				}
 			}
 			t.Logf("SQL=%s; Go bindings string/string/string/string/string/[]byte; generation=%s mapping=2; projection samples=%v (first instrumented by EXPLAIN, remaining six plain); deferred constraint samples=%v; all writes rolled back; excludes acquisition, begin/rollback and result assertions; outer function plan does not expose nested PL/pgSQL plans", projectProviderDeletion, tc.generation, projectionSamples, deferredSamples)
+		})
+	}
+}
+
+func measureProviderDeletionObservation(t *testing.T, f *orgFixture) {
+	t.Helper()
+	query := organizationpg.HasSSOProviderDeletionTestSQL
+	// New check: measure its incremental cost using the same populated schema
+	// and exact string bindings as the runtime owner read.
+	for _, tc := range []struct {
+		name, tenant, org, provider string
+		deleted                     bool
+	}{
+		{"dense-tombstone", "org-test-basic", string(metadataOrganization), "dense-9000", true},
+		{"sparse-tombstone", "org-test-target", "plan-400", "distributed-3", true},
+		{"ordinary-source", "org-test-basic", string(metadataOrganization), "dense-1", false},
+		{"absent-source", "org-test-basic", string(metadataOrganization), "missing-provider", false},
+	} {
+		t.Run("observation/"+tc.name, func(t *testing.T) {
+			tx := providerDeletionMeasurementTx(t, f)
+			args := []any{tc.tenant, tc.org, tc.provider}
+			if tc.deleted {
+				if _, err := tx.Exec(f.ctx, projectProviderDeletion, tc.tenant, tc.org, tc.provider, "2", "2", bytes.Repeat([]byte{0x73}, 16)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var wire []byte
+			if err := tx.QueryRow(f.ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+query, args...).Scan(&wire); err != nil {
+				t.Fatal(err)
+			}
+			var results []struct {
+				Plan directoryMembershipPlan
+			}
+			if err := json.Unmarshal(wire, &results); err != nil || len(results) != 1 {
+				t.Fatal("decode exact provider lookup plan", err)
+			}
+			if results[0].Plan.examined() > 1 || strings.Contains(string(wire), `"Node Type": "Seq Scan"`) ||
+				!strings.Contains(string(wire), "provider_role_sources_pkey") {
+				t.Fatalf("provider lookup traversed unrelated sources: %s", wire)
+			}
+			samples := make([]time.Duration, 7)
+			for i := range samples {
+				started := time.Now()
+				var deleted bool
+				err := tx.QueryRow(f.ctx, query, args...).Scan(&deleted)
+				samples[i] = time.Since(started)
+				if err != nil || deleted != tc.deleted {
+					t.Fatalf("scoped provider tombstone = %v, %v; want %v", deleted, err, tc.deleted)
+				}
+			}
+			if err := tx.Rollback(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("SQL=%s; bindings string/string/string; tombstone=%v; seven warm samples=%v; plan=%s", query, tc.deleted, samples, wire)
 		})
 	}
 }

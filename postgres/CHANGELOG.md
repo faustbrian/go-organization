@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Read the committed provider deletion tombstone by exact source to deny
+  downstream activity before per-credential retirement completes.
+
 - Add optional immutable exact-command proof to provider role-link retirement,
   atomically retained with each bounded batch in borrowed Work. Separate owned
   receipt/current-checkpoint reads and native RecoveryWork evidence preserve
