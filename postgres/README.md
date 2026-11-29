@@ -914,6 +914,14 @@ does not remove membership or infer a deprovision policy. Run its final
 retirement check in the same Work and use original-command recovery after an
 ambiguous result.
 
+Use `RetireSSOProviderDirectoryMembershipSource` if the retained managed SCIM
+policy permits withdrawal and another current contribution must remain. The
+original SSO Work checks the policy and verifies the remaining contribution
+under the organization writer lock. Use the corresponding retirement check
+again in final Work. This retires only the selected grant, keeps membership
+and scoped epochs unchanged, and never treats a same-provider peer as
+independent authority. The existing last-source operation owns access removal.
+
 For the last active contribution to an ordinary member's current incarnation,
 use `RemoveSSOProviderDirectoryMembership` instead. The original registered
 SSO contributor must authenticate the operator and check its live deletion

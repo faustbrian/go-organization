@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Withdraw one exact managed directory source under retained policy while
+  another current source remains. Keep membership and scoped epochs intact.
+
 - Require exact empty team and membership inventory under native SSO Work
   before directory settlement. Missing write guards or invalid indexes deny.
 

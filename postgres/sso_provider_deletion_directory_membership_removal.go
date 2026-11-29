@@ -261,14 +261,18 @@ func requireNoActiveRemovalContribution(ctx context.Context, w kernel.Work, s SS
 }
 
 func requireSSOProviderMembershipRemovalBinding(ctx context.Context, w kernel.Work, owner SSOProviderDeletionDirectoryMembershipRemovalContributor, command identity.Command, s SSOProviderDeletionDirectoryMembershipRemovalScope, current organization.CredentialAuthorityObservation) error {
+	return requireSSOProviderMembershipPolicyBinding(ctx, w, owner, command, s, current,
+		SSOProviderDeletionDirectoryMembershipRemovalDescriptor(), SSOProviderDeletionDirectoryMembershipRemovalOperation(), s.Transition())
+}
+
+func requireSSOProviderMembershipPolicyBinding(ctx context.Context, w kernel.Work, owner SSOProviderDeletionDirectoryMembershipRemovalContributor, command identity.Command, s SSOProviderDeletionDirectoryMembershipRemovalScope, current organization.CredentialAuthorityObservation, descriptor kernel.ContributorDescriptor, op identity.FeatureOperation, transition kernel.LifecyclePlan) error {
 	if err := w.RequireFeatureExecutionCommand(ctx, owner, command); err != nil {
 		return err
 	}
-	binding, registration, transition, err := w.FeatureScope(owner)
+	binding, registration, actualTransition, err := w.FeatureScope(owner)
 	spec, ok := command.Feature()
-	op := SSOProviderDeletionDirectoryMembershipRemovalOperation()
-	if err != nil || !ok || registration.Contributor != SSOProviderDeletionDirectoryMembershipRemovalDescriptor() || registration.Operation != op || spec.Operation != op ||
-		spec.Binding != binding || transition != s.Transition() || binding.RecordID != s.RecordID() || binding.TenantID != s.Source.TenantID ||
+	if err != nil || !ok || registration.Contributor != descriptor || registration.Operation != op || spec.Operation != op ||
+		spec.Binding != binding || actualTransition != transition || binding.RecordID != s.RecordID() || binding.TenantID != s.Source.TenantID ||
 		binding.ActorKind != authorization.SubjectUser || binding.UserID == "" || binding.ActorID != identity.ActorID(binding.UserID) ||
 		current.Actor.UserID != binding.UserID || current.Actor.UserID == s.Source.UserID || current.TenantID != s.Source.TenantID ||
 		current.OrganizationID != s.Source.OrganizationID || current.Version == math.MaxUint64 {
