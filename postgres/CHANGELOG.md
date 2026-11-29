@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Carry an existing role projection onto a repository without changing the
+  receiving repository's PostgreSQL authority or timeouts.
+
 - Confirm a cache epoch advance against the repository's own selected
   role projection and original PostgreSQL owner observation.
 - Expose the participating store's stable projection identity for its exact

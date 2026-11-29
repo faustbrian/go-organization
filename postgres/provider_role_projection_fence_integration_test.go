@@ -11,6 +11,7 @@ import (
 	identity "github.com/faustbrian/go-identity"
 	organization "github.com/faustbrian/go-organization"
 	organizationpg "github.com/faustbrian/go-organization/postgres"
+	database "github.com/faustbrian/go-postgres"
 	envelope "github.com/faustbrian/go-secret-envelope/v2"
 	"github.com/faustbrian/go-secret-envelope/v2/adapters/keyring"
 )
@@ -323,6 +324,114 @@ func TestProviderRoleProjectionDigestPostgres(t *testing.T) {
 			t.Fatal("structural store identity performed projection transport IO")
 		}
 	}
+}
+
+func TestWithProviderRoleProjectionFromPostgres(t *testing.T) {
+	f := newOrgFixture(t, organizationpg.DynamicRoleMigrationSource{Version: 305},
+		organizationpg.ProviderRoleGrantMigrationSource{Version: 306},
+		organizationpg.ProviderRoleSourceProjectionMigrationSource{Version: 307},
+		organizationpg.CredentialAuthorityMigrationSource{Version: 308})
+	f.dynamicRoles = customRoleConfig()
+	f.compose(t)
+	const tenant identity.TenantID = "org-test-basic"
+	f.create(t, string(tenant))
+	f.add(t, string(tenant), "member", organization.RoleMember, 1)
+	commitRole(t, f, prepareRole(t, f, 2), nil)
+	seedProviderRoleGrant(t, f, "copy-provider", []string{"reader"})
+	sourcePool, err := database.Connect(f.ctx, database.Config{DSN: f.dsn, MaxConns: 1, Configure: func(c *database.PoolConfig) error {
+		c.ConnConfig.Database = f.database
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := sourcePool.Shutdown(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	keys, err := keyring.New(map[string][]byte{"projection-copy": make([]byte, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	crypto, err := envelope.NewService(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &providerRoleProjectionCopyStore{providerRoleProjectionTransport: providerRoleProjectionTransport{entries: make(map[[32]byte][]byte)}, digest: [32]byte{7, 8, 9}}
+	source, err := organizationpg.NewRepositoryWithProviderRoleProjection(sourcePool, organizationpg.Config{MaximumDuration: time.Nanosecond}, organizationpg.ProviderRoleProjectionConfig{
+		TenantID: tenant, OrganizationID: metadataOrganization, Store: store, Envelope: crypto, KeyReference: "projection-copy",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver, err := organizationpg.NewRepository(f.pool, organizationpg.Config{MaximumDuration: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sourcePool.Shutdown(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	before := f.pool.Stats().AcquireCount
+	selected, err := receiver.WithProviderRoleProjectionFrom(source)
+	if err != nil || selected == nil || selected == receiver || selected == source {
+		t.Fatalf("projection selection did not create a detached receiver: %p, %v", selected, err)
+	}
+	if f.pool.Stats().AcquireCount != before || store.epoch != 0 || store.hits != 0 || store.misses != 0 || store.writes != 0 {
+		t.Fatal("projection selection performed database or transport IO")
+	}
+	for _, repo := range []*organizationpg.Repository{source, selected} {
+		digest, err := repo.ProviderRoleProjectionDigest(tenant, metadataOrganization)
+		if err != nil || digest != store.digest {
+			t.Fatalf("selected store identity was not retained: %x, %v", digest, err)
+		}
+	}
+	if digest, err := receiver.ProviderRoleProjectionDigest(tenant, metadataOrganization); err == nil || digest != ([32]byte{}) {
+		t.Fatal("projection selection mutated the original receiver", err)
+	}
+	query := organization.Query{Operation: organization.CheckPermission, TenantID: tenant, OrganizationID: metadataOrganization, ActorID: "member", Limit: 10}
+	for range 2 {
+		ctx, cancel := context.WithTimeout(f.ctx, time.Second)
+		view, err := selected.Read(ctx, query)
+		cancel()
+		if err != nil || len(view.DynamicRoles) != 1 || view.DynamicRoles[0].ID != "reader" {
+			t.Fatalf("detached receiver did not select provider grants with its own live primary and budget: %+v, %v", view.DynamicRoles, err)
+		}
+	}
+	if store.writes != 1 || store.hits != 1 {
+		t.Fatal("selected store, envelope and key did not preserve authenticated projection reads")
+	}
+	view, err := receiver.Read(f.ctx, query)
+	if err != nil || len(view.DynamicRoles) != 0 {
+		t.Fatal("projection copy changed the original receiver's unselected grant behavior", err)
+	}
+	observed, err := selected.AdvanceProviderRoleProjection(f.ctx, tenant, metadataOrganization)
+	if err != nil || observed.Version != 3 || observed.CredentialVersion != 1 || observed.Actor != (organization.Member{}) || observed.Validate(organization.CredentialAuthorityQuery{TenantID: tenant, OrganizationID: metadataOrganization}, time.Now()) != nil {
+		t.Fatalf("selected projection used the source's closed pool or tiny authority budget: %+v, %v", observed, err)
+	}
+	if observed, err := receiver.AdvanceProviderRoleProjection(f.ctx, tenant, metadataOrganization); err == nil || observed != (organization.CredentialAuthorityObservation{}) {
+		t.Fatal("original receiver acquired a projection default", err)
+	}
+	for _, scope := range []organization.CredentialAuthorityQuery{{TenantID: "org-test-scope", OrganizationID: metadataOrganization}, {TenantID: tenant, OrganizationID: "other"}} {
+		if digest, err := selected.ProviderRoleProjectionDigest(scope.TenantID, scope.OrganizationID); err == nil || digest != ([32]byte{}) {
+			t.Fatal("copied projection escaped its selected scope", err)
+		}
+	}
+	var absent *organizationpg.Repository
+	for _, pair := range [][2]*organizationpg.Repository{{absent, source}, {&organizationpg.Repository{}, source}, {receiver, absent}, {receiver, &organizationpg.Repository{}}, {receiver, receiver}} {
+		if got, err := pair[0].WithProviderRoleProjectionFrom(pair[1]); err == nil || got != nil {
+			t.Fatal("invalid receiver or unconfigured source produced a repository", err)
+		}
+	}
+}
+
+type providerRoleProjectionCopyStore struct {
+	providerRoleProjectionTransport
+	digest [32]byte
+}
+
+func (s *providerRoleProjectionCopyStore) LifecycleProjectionDigest() ([32]byte, error) {
+	return s.digest, nil
 }
 
 type providerRoleProjectionDigestStore struct {

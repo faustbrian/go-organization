@@ -2,11 +2,38 @@ package postgres
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	identity "github.com/faustbrian/go-identity"
 	organization "github.com/faustbrian/go-organization"
 )
+
+// WithProviderRoleProjectionFrom returns a detached receiver copy selecting only
+// configured's scoped projection transport, envelope and key. Its own primary
+// pool, read limits and authority options remain unchanged; the source's pool
+// and operational state are irrelevant. The copy selects provider role grants
+// without changing either original repository.
+//
+// Both repositories retain caller-owned dependencies. Configuration is copied
+// by value; Store and Envelope remain the same concurrency-safe borrowed
+// dependencies. Selection performs no database or transport IO and requires a
+// valid receiver and a source configured with a genuine projection selection.
+func (r *Repository) WithProviderRoleProjectionFrom(configured *Repository) (*Repository, error) {
+	if r == nil || r.pool == nil || r.pool.Raw() == nil || r.directory == nil || r.maximum <= 0 || r.maximum > 5*time.Second ||
+		configured == nil || configured.roleProjection == nil {
+		return nil, organization.ErrInvalidInput
+	}
+	projection := *configured.roleProjection
+	if !scope(string(projection.TenantID)) || !scope(string(projection.OrganizationID)) || projection.Store == nil || projection.Envelope == nil ||
+		projection.KeyReference == "" || len(projection.KeyReference) > 128 || strings.TrimSpace(projection.KeyReference) != projection.KeyReference {
+		return nil, organization.ErrInvalidInput
+	}
+	selected := *r
+	selected.providerRoleGrants = true
+	selected.roleProjection = &projection
+	return &selected, nil
+}
 
 // ProviderRoleProjectionDigest returns the nonzero deployment/cache identity
 // supplied by this repository's exact scoped Store. The store must opt in by

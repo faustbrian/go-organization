@@ -177,6 +177,10 @@ If the selected store implements `LifecycleProjectionDigest`,
 `ProviderRoleProjectionDigest` returns its immutable deployment scope without
 database or cache reads. Lifecycle owners bind that scope to retained proof
 so a service using a different projection cannot reuse it.
+`WithProviderRoleProjectionFrom` copies that projection onto another
+repository without replacing the receiving repository's PostgreSQL pool or
+timeouts. Use it when a lifecycle owner binds its own primary but must advance
+the same projection as the permission reader.
 
 `OperationService.CreateDynamicRole` and `UpdateDynamicRole` retain one original
 key, chosen role identity, exact organization/role epochs and the complete ordered
