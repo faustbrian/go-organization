@@ -31,6 +31,7 @@ type Repository struct {
 	maximum            time.Duration
 	providerRoleGrants bool
 	directoryTeamRoles DirectoryTeamRoleAuthority
+	roleProjection     *ProviderRoleProjectionConfig
 }
 
 var _ organization.Repository = (*Repository)(nil)
@@ -70,6 +71,11 @@ func (r *Repository) Read(ctx context.Context, q organization.Query) (organizati
 	}
 	bounded, cancel := context.WithTimeout(ctx, r.maximum)
 	defer cancel()
+	var readStarted, requestDeadline time.Time
+	if r.roleProjection != nil && q.Operation == organization.CheckPermission {
+		readStarted = time.Now()
+		requestDeadline, _ = ctx.Deadline()
+	}
 	v := organization.View{}
 	var version, owners, member, authority string
 	err := r.pool.Raw().QueryRow(bounded, `SELECT o.slug,o.name,o.version::text,o.owner_count::text,a.role,a.version::text,a.authorization_version::text
@@ -94,7 +100,7 @@ WHERE o.tenant_id=$1 AND o.organization_id=$2 AND a.user_id=$3 AND o.state='acti
 		return organization.View{}, e
 	}
 	if isDynamicRoleOperation(q.Operation) {
-		return r.readDynamicRoles(bounded, q, v)
+		return r.readDynamicRoles(bounded, q, v, readStarted, requestDeadline)
 	}
 	if isTeamOperation(q.Operation) {
 		return r.readTeams(bounded, q, v)

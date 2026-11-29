@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Optionally reuse authenticated direct+provider role snapshots for one
+  organization while retaining current PostgreSQL authority checks.
+
 - Withdraw one exact managed directory source under retained policy while
   another current source remains. Keep membership and scoped epochs intact.
 

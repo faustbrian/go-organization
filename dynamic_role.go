@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/faustbrian/go-authorization/v3"
 	"github.com/faustbrian/go-authorization/v3/rbac"
@@ -465,7 +466,18 @@ func (s *Service) CheckPermission(ctx context.Context, r PermissionCheckRequest)
 		}
 	}
 	request := authorization.Request{Tenant: authorization.TenantID(q.TenantID), Subject: authorization.Subject{Kind: authorization.SubjectUser, ID: authorization.SubjectID(actor)}, Action: r.Action, Resource: authorization.Resource{Type: r.ResourceType, ID: r.ResourceID, Attributes: authorization.Attributes{"organization.id": authorization.StringValue(string(q.OrganizationID)), "organization.policy-version": authorization.StringValue(strconv.FormatUint(r.OrganizationVersion, 10))}}, Environment: authorization.Environment{Time: s.config.Clock.Now()}}
-	return evaluateRoles(bounded, s.config.DynamicRoles, fresh.DynamicRoles, request, r.OrganizationVersion)
+	decision, e := evaluateRoles(bounded, s.config.DynamicRoles, fresh.DynamicRoles, request, r.OrganizationVersion)
+	if e != nil {
+		return out, e
+	}
+	if e = bounded.Err(); e != nil {
+		return out, e
+	}
+	deadline, _ := bounded.Deadline()
+	if !time.Now().Before(deadline) {
+		return out, context.DeadlineExceeded
+	}
+	return decision, nil
 }
 
 func evaluateRoles(ctx context.Context, c DynamicRoleConfig, roles []DynamicRole, request authorization.Request, version uint64) (authorization.Decision, error) {

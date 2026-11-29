@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"strconv"
+	"time"
 
 	"github.com/faustbrian/go-authorization/v3"
 	authority "github.com/faustbrian/go-authorization/v3/postgres"
@@ -107,7 +108,7 @@ func decodeRoleStatements(wire string) ([]organization.RoleStatement, error) {
 	return statements, nil
 }
 
-func (r *Repository) readDynamicRoles(ctx context.Context, q organization.Query, v organization.View) (organization.View, error) {
+func (r *Repository) readDynamicRoles(ctx context.Context, q organization.Query, v organization.View, readStarted, requestDeadline time.Time) (organization.View, error) {
 	if q.IncludeTeamRoles && q.Operation != organization.CheckPermission || q.TeamID != "" && (q.TargetID != "" || q.Operation != organization.GetDynamicRole && !isRoleBindingMutation(q.Operation)) {
 		return organization.View{}, organization.ErrInvalidInput
 	}
@@ -135,6 +136,14 @@ func (r *Repository) readDynamicRoles(ctx context.Context, q organization.Query,
 	if q.Operation == organization.ListDynamicRoles || q.Operation == organization.CheckPermission {
 		if q.Limit < 1 || q.Limit > 100 || q.RoleCursor != "" && !scopeID(q.RoleCursor) {
 			return organization.View{}, organization.ErrInvalidInput
+		}
+		projectionKey, projected := r.roleProjection.selectKey(q, v)
+		projected = projected && !requestDeadline.IsZero() && requestDeadline.Before(readStarted.Add(providerRoleProjectionMaxAge)) && r.providerRoleProjectionAvailable(ctx)
+		if projected {
+			if roles := r.roleProjection.read(ctx, q, projectionKey, v.Organization.Version, requestDeadline); roles != nil {
+				v.DynamicRoles = roles
+				return v, nil
+			}
 		}
 		query := `SELECT r.role_id,r.name,r.version::text,r.statements FROM organization.custom_roles r WHERE r.tenant_id=$1 AND r.organization_id=$2 AND r.state='active' AND r.role_id>$3 COLLATE "C" AND ($4 OR EXISTS(SELECT 1 FROM organization.role_bindings b JOIN organization.memberships m USING(tenant_id,organization_id,user_id) WHERE b.tenant_id=r.tenant_id AND b.organization_id=r.organization_id AND b.role_id=r.role_id AND b.user_id=$5 AND b.state='active' AND m.state='active' AND b.organization_member_version=m.version)) ORDER BY r.role_id COLLATE "C" LIMIT $6`
 		var directoryRoles []string
@@ -185,6 +194,10 @@ func (r *Repository) readDynamicRoles(ctx context.Context, q organization.Query,
 		}
 		if q.Operation == organization.CheckPermission && v.NextRoleCursor != "" {
 			return organization.View{}, organization.ErrForbidden
+		}
+		if projected && ctx.Err() == nil {
+			rows.Close()
+			r.roleProjection.write(ctx, q, v.DynamicRoles, projectionKey, v.Organization.Version, readStarted)
 		}
 		return v, nil
 	}

@@ -152,6 +152,20 @@ This profile adds no HTTP/Reference, team-binding facade or whole-M23 claim.
 
 ## Original-key custom-role CRUD and effective permission checks
 
+`NewRepositoryWithProviderRoleProjection` additionally selects an opaque
+cache for one configured tenant and organization. Bind its store to the
+same deployment, organization and profile, and supply a secret-envelope
+service and key reference. Only complete, unpaged direct+provider roles
+are projected. Current membership and subject authority still come from
+the primary, and the permission service retains its final authority fence.
+Install `ProviderRoleSourceProjectionMigrationSource` and the selected
+provider owner's source projection. When the organization's epoch trigger is
+unavailable or disabled, or a request lacks a deadline within the original
+snapshot lifetime, the reader uses current PostgreSQL roles. It does the
+same on cache misses, unavailable storage or invalid ciphertext. The cache
+does not store decisions or cover team roles, administrative reads or other
+scopes.
+
 `OperationService.CreateDynamicRole` and `UpdateDynamicRole` retain one original
 key, chosen role identity, exact organization/role epochs and the complete ordered
 replacement. Statements are copied before any callback or IO; the existing
