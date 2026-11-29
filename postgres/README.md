@@ -827,6 +827,60 @@ Local roles, memberships, other provider/tenant/organization links and independe
 organization domain claims are unchanged. Exhaustion does not sign or close the
 organization lifecycle consumer, touch caches, or terminalize the provider.
 
+#### Optional immutable command-batch evidence
+
+Apply and commit `SSOProviderDeletionRoleRetirementReceiptMigrationSource` at
+one later unused version before enabling `RetireSSOProviderRoleLinksWithReceipt`.
+This bounded-lock expansion creates a new empty proof table and its append-only
+guards; it scans or rewrites no existing links. It takes no new table lock on
+the populated grant inventory. There is no backfill or destructive down step;
+application rollback retains the proof table. Old callers and their feature
+output are unchanged and do not fabricate receipts for earlier batches.
+
+The new entry point accepts the same arguments and returns the same
+`SSOProviderDeletionRoleRetirementResult`. Only the exact original owner's
+`ApplyFeature` invocation can use it. It calls the existing retirement adapter
+and appends `SSOProviderDeletionRoleRetirementReceipt` in that same borrowed
+Work: exact command ID, original tenant/organization/provider/cascade and
+generation/mapping scope, original expected revision, resulting revision,
+bounded retired count and exhaustion. The caller must abort on every error.
+The marker, CAS and immutable proof commit or roll back together; no command
+journal, transaction owner or alternative retry engine is introduced.
+
+After separately authorizing disclosure, a trusted SSO caller may use
+`ObserveSSOProviderRoleRetirementReceipt(ctx, commandID, originalScope)` to read
+the exact original batch, even after later batches. Missing and foreign scope
+return `found=false`; neither proves noncommit. Values are owned copies, not
+capabilities. `ObserveSSOProviderRoleRetirementCheckpoint(ctx, originalScope)`
+returns current `Revision` and `Exhausted` separately; the supplied
+`ExpectedRevision` does not filter that current observation or renew authority.
+Separate observations need not be from one snapshot and do not grant admission.
+
+`ObserveSSOProviderRoleRetirementTerminalReceipt(ctx, scope)` selects the current
+exhausted batch server-side by the existing unique source/revision key. Use
+`scope.ExpectedRevision=0` as the lookup selector; the returned receipt keeps
+the terminal command's actual original revision. Both current checkpoint and
+exact receipt must be exhausted. In the registered SSO organization-acknowledgement
+command's borrowed Work, use `ObserveSSOProviderRoleRetirementTerminalReceiptInWork`
+with its original owner/command; it binds the exact acknowledgement operation,
+tenant/cascade and every `scope.Fields()` lookup value. Operators need not
+supply or guess a terminal command ID. Neither read signs an acknowledgement.
+
+In its original coordinator's `RecoverParticipant` callback the registered
+owner may call `RecoverSSOProviderRoleRetirementReceipt(ctx, recoveryWork,
+owner, originalScope)`. Exact positive evidence proves the participant effect
+even after progress advances. Missing proof establishes absence only with the
+exact permanent source tombstone and an unchanged/unstarted checkpoint.
+Advanced or foreign checkpoint evidence without the original receipt stays
+`RecoveryUnknown`, including effects written through the old entry point.
+Returned or foreign `RecoveryWork` handles deny. The existing coordinator alone
+combines this evidence with its other participants.
+
+An exhausted checkpoint, particularly one written before proof installation,
+is not sufficient terminal receipt evidence. Only a positive exact-command
+receipt can contribute to a separately authenticated/signed organization
+consumer acknowledgement; these APIs neither sign it nor close the cascade.
+
 ## Domain reservation custody
 
 Apply `DomainClaimMigrationSource` after `MigrationSource`, then select identical

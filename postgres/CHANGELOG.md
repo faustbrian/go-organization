@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add optional immutable exact-command proof to provider role-link retirement,
+  atomically retained with each bounded batch in borrowed Work. Separate owned
+  receipt/current-checkpoint reads and native RecoveryWork evidence preserve
+  original command scope after later batches; advanced progress without exact
+  proof remains unknown. A forward-only empty-table migration adds append-only
+  guards without backfilling old exhaustion or changing the existing entry point.
+
 - Retire at most 64 exact provider-derived role links per borrowed native Work
   after permanent provider deletion admission. Retain historical grants with an
   irreversible cascade marker and atomic ordered checkpoint; preserve local
