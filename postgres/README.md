@@ -783,6 +783,50 @@ retained identical grant keeps them unchanged. Retiring a source with retained
 grants advances policy at commit. If another organization writer holds the
 required lock, the attempted retirement fails atomically instead of waiting.
 
+### Retained role-link retirement after enterprise-provider deletion
+
+`ProviderRoleSourceDeletionMigrationSource` establishes immediate denial, not
+link cleanup. After that history, opt into
+`SSOProviderDeletionRoleRetirementMigrationSource` at three unused increasing
+versions. Commit its bounded-lock nullable-marker/checkpoint expansion first,
+commit constraint validation separately, then build its provider-leading
+`(tenant_id, organization_id, provider_id, user_id)` inventory index concurrently
+outside a transaction. Reconcile an interrupted invalid index before enabling
+the API; runtime retirement fails closed without a valid index. No historical
+grant backfill or rewrite is performed. Rollback is application-only: retain
+the marker, guards, source tombstone and checkpoint.
+
+The SSO owner registers `SSOProviderDeletionRoleRetirementOperation` and
+`SSOProviderDeletionRoleRetirementDescriptor`. It authenticates the actual human
+operator, checks current deletion permission and the exact admitted provider
+cascade/generation, then binds `SSOProviderDeletionRoleRetirementScope.Fields()`
+and `scope.Transition()` into its native command. Supply the deletion source's
+exact successor generation and mapping version, not a generation inferred from
+an old grant. Revision zero starts the organization-owned cursor. The owner
+must repeat its current provider/cascade/hold/policy fences at commit; a scope
+value and organization observation are not authentication or policy admission.
+
+Inside that same borrowed command Work, call `RetireSSOProviderRoleLinks` with
+the original current actual-member organization observation, after native
+identity/session locks. The adapter rechecks that observation, locks the exact
+permanently inactive source and checkpoint, and retires at most 64 next ordered
+links, including empty-role links. It retains every original grant field and
+adds only the irreversible cascade marker. The marker and checkpoint revision
+commit together; any error must abort the Work. A full page is not exhaustion:
+resume with the returned revision, allowing an empty final batch. A stale
+revision conflicts. Recover an unknown command through its original coordinator
+before starting another batch; do not treat a conflict as noncommit.
+
+Active-source grant writers retain their existing API and replacement semantics.
+Deleted sources cannot add, move, erase or reattach links. Their historical role
+sets and the existing 128-retained-snapshot reader/writer bound remain intact.
+The admission recheck takes its source lock in a deferred constraint trigger,
+after the native SSO provider fence, to retain provider-before-source ordering.
+A legal hold permits this non-erasing retirement but never hard deletion.
+Local roles, memberships, other provider/tenant/organization links and independent
+organization domain claims are unchanged. Exhaustion does not sign or close the
+organization lifecycle consumer, touch caches, or terminalize the provider.
+
 ## Domain reservation custody
 
 Apply `DomainClaimMigrationSource` after `MigrationSource`, then select identical

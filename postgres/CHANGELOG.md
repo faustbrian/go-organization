@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Retire at most 64 exact provider-derived role links per borrowed native Work
+  after permanent provider deletion admission. Retain historical grants with an
+  irreversible cascade marker and atomic ordered checkpoint; preserve local
+  roles, memberships and independent domain claims. Forward-only optional
+  migrations add guards and a concurrent provider-leading inventory index.
+  This does not acknowledge the organization consumer or delete history.
+
 - Add a provider deletion authority fence for the original SSO command. The
   optional source projection retires the exact provider generation and advances
   its owning organization's version once in the same transaction. An older
