@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add a same-Work active-membership read for an authenticated tenant/user,
+  excluding inactive organizations and rejecting more than 64 matches without
+  returning a prefix. The caller owns tenant serialization and SSO policy;
+  existing membership indexes suffice and no schema or authority owner is added.
+
 - Allow the original advancing managed SCIM User PATCH deactivation Work to
   withdraw its exact directory membership source. Its field commitment is
   distinct from UserDelete; no schema, global status or other source changes.
