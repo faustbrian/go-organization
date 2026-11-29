@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Expose a shared lifecycle result for consumers that must distinguish pending
+  cleanup, unknown outcomes, limited completion, and deletion. Validate the
+  exact cascade ID and generation and clone limitation details at ownership
+  boundaries. The result does not admit work or establish consumer closure.
+
 - Add an immutable provider-owned custom-role replacement value. An explicit
   empty set withdraws that source's grants, without affecting direct and team
   grants. Preserve exact scope, membership and mapping versions, and both
