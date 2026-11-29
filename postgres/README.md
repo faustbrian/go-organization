@@ -889,6 +889,20 @@ is not sufficient terminal receipt evidence. Only a positive exact-command
 receipt can contribute to a separately authenticated/signed organization
 consumer acknowledgement; these APIs neither sign it nor close the cascade.
 
+### Retire an exact directory team source during provider deletion
+
+After installing the directory team grant and permanent provider-source
+deletion histories, the native SSO deletion owner can retire one exact source
+with `RetireSSOProviderDirectoryTeamGrant`. Use the contribution's
+`DirectoryTeamGrantScope.RecordID()` as the event subject and carry the admitted
+cascade, source and expected versions in the command fields. Retiring one
+source makes its linked role ineligible without deleting retained role history
+or changing independent team memberships and roles.
+
+Use the final work check before commit and recover an ambiguous result from
+the original native command. This API does not scan the provider or acknowledge
+the SCIM organization consumer.
+
 ## Domain reservation custody
 
 Apply `DomainClaimMigrationSource` after `MigrationSource`, then select identical

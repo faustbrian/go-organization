@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Retire one exact directory team grant in native SSO provider-deletion Work.
+  Make its linked role ineligible without changing local grants or deleting
+  source history.
+
 - Read the committed provider deletion tombstone by exact source to deny
   downstream activity before per-credential retirement completes.
 
