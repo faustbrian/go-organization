@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Confirm a cache epoch advance against the repository's own selected
+  role projection and original PostgreSQL owner observation.
+
 - Optionally reuse authenticated direct+provider role snapshots for one
   organization while retaining current PostgreSQL authority checks.
 

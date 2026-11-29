@@ -166,6 +166,14 @@ same on cache misses, unavailable storage or invalid ciphertext. The cache
 does not store decisions or cover team roles, administrative reads or other
 scopes.
 
+Lifecycle owners can call `AdvanceProviderRoleProjection` outside their
+PostgreSQL transaction to advance this repository's own selected store. The
+repository reads the current organization version from the primary and
+returns that original observation only after a confirmed advance. It does
+not accept a caller-supplied version or store. Fence the observation with
+`RequireCredentialAuthority` in the protected transaction; transport
+confirmation alone is not acknowledgement or authorization.
+
 `OperationService.CreateDynamicRole` and `UpdateDynamicRole` retain one original
 key, chosen role identity, exact organization/role epochs and the complete ordered
 replacement. Statements are copied before any callback or IO; the existing
