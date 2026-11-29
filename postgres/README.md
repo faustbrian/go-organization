@@ -903,6 +903,17 @@ Use the final work check before commit and recover an ambiguous result from
 the original native command. This API does not scan the provider or acknowledge
 the SCIM organization consumer.
 
+Use `RetireSSOProviderDirectoryMembershipGrant` for an exact membership
+contribution that can be retired without changing current membership. Supply
+the original provider deletion scope and contribution incarnation. For a
+current ordinary member, also bind the exact surviving contribution from a
+distinct active provider. The adapter checks the survivor inside native Work
+and preserves the existing membership, session authority and organization
+epochs. If the deleted provider was the sole current source, this operation
+does not remove membership or infer a deprovision policy. Run its final
+retirement check in the same Work and use original-command recovery after an
+ambiguous result.
+
 ## Domain reservation custody
 
 Apply `DomainClaimMigrationSource` after `MigrationSource`, then select identical

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Retire an exact provider directory membership contribution when the existing
+  membership can be preserved. Verify an independent active provider for a
+  current ordinary member and leave sole-source deprovisioning pending.
+
 - Retire one exact directory team grant in native SSO provider-deletion Work.
   Make its linked role ineligible without changing local grants or deleting
   source history.
