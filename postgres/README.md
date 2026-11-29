@@ -914,6 +914,18 @@ does not remove membership or infer a deprovision policy. Run its final
 retirement check in the same Work and use original-command recovery after an
 ambiguous result.
 
+For the last active contribution to an ordinary member's current incarnation,
+use `RemoveSSOProviderDirectoryMembership` instead. The original registered
+SSO contributor must authenticate the operator and check its live deletion
+authority and the retained managed SCIM removal policy inside the same Work.
+This retires the exact grant, removes the selected membership, and advances
+its scoped authorization and organization versions atomically. The global
+user and other memberships are unchanged. Another active contribution, even
+from a different connection of the deleted provider, prevents this operation.
+Use `RequireSSOProviderDirectoryMembershipRemoval` in the original final
+check and propagate every error. Recovery stays with the original command;
+this scoped effect does not acknowledge provider-wide cleanup.
+
 ## Domain reservation custody
 
 Apply `DomainClaimMigrationSource` after `MigrationSource`, then select identical

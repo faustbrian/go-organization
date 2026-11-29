@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Remove ordinary membership when its last exact managed directory grant is
+  retired in native SSO provider-deletion Work and the retained SCIM policy
+  allows removal. Invalidate scoped organization access without disabling the
+  global user or changing other memberships.
+
 - Retire an exact provider directory membership contribution when the existing
   membership can be preserved. Verify an independent active provider for a
   current ordinary member and leave sole-source deprovisioning pending.
