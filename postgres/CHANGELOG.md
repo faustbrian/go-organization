@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Use the session adapter's verified password and single-factor check during
+  organization selection recovery so both published proof versions work.
+
 - Carry an existing role projection onto a repository without changing the
   receiving repository's PostgreSQL authority or timeouts.
 

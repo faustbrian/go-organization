@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 
-	authentication "github.com/faustbrian/go-authentication/v2"
 	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
 	kernel "github.com/faustbrian/go-identity/postgres"
@@ -26,12 +25,14 @@ func (s *Service) activeRecoverySession(ctx context.Context, a organization.Auth
 		return session.GetResult{}, session.SessionSpec{}, storageError(ctx, err)
 	}
 	spec, err := current.Session.Bindings()
-	if err != nil || current.ValidateAt(s.config.Core.Clock.Now()) != nil || spec.SessionID != b.RecordID || spec.TenantID != b.TenantID || spec.UserID != b.UserID || spec.Authentication.Kind != session.AuthenticationVerified || spec.Authentication.Proof.Method != "password" || spec.Authentication.Proof.Assurance != authentication.AssuranceSingleFactor {
+	if err != nil || current.ValidateAt(s.config.Core.Clock.Now()) != nil || spec.SessionID != b.RecordID || spec.TenantID != b.TenantID || spec.UserID != b.UserID {
 		return session.GetResult{}, session.SessionSpec{}, organization.ErrForbidden
 	}
 	if _, err := current.Session.CSRFState().Bindings(); err == nil {
 		return session.GetResult{}, session.SessionSpec{}, organization.ErrForbidden
 	}
+	// The session owner requires a verified password proof at exactly
+	// single-factor assurance, using the same proof type as the session.
 	if _, _, _, err := sessionpg.OriginalOrganizationPasswordSessionAdmission(s.participant.config.Profile, current.Session, b); err != nil {
 		return session.GetResult{}, session.SessionSpec{}, organization.ErrForbidden
 	}
