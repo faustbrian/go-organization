@@ -9,6 +9,7 @@ import (
 	"time"
 
 	authentication "github.com/faustbrian/go-authentication/v2"
+	proofauthentication "github.com/faustbrian/go-authentication/v3"
 	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
 	organization "github.com/faustbrian/go-organization"
@@ -24,7 +25,7 @@ func ownerTransferOperationRequest(t testing.TB) organization.OwnerTransferOpera
 	return organization.OwnerTransferOperationRequest{
 		Authentication: organization.Authentication{TenantID: "tenant", Bearer: authentication.NewBearerCredential("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")},
 		IdempotencyKey: key, OrganizationID: "org", TargetUserID: "member", OrganizationVersion: 2, SourceVersion: 1, TargetVersion: 1, CorrelationID: "transfer",
-		Proof: authentication.ReauthenticationProof{Proof: authentication.Proof{ID: "abcdefghijklmnopqrstuv", Tenant: "tenant", Subject: "owner", Method: "password", Assurance: authentication.AssuranceSingleFactor, Purpose: "identity.password.verify", Audience: "organization-action", IssuedAt: at, ExpiresAt: at.Add(5 * time.Minute)}, SessionID: "session", SessionVersion: 1, Action: string(organization.OwnerTransfer)},
+		Proof: proofauthentication.ReauthenticationProof{Proof: proofauthentication.Proof{ID: "abcdefghijklmnopqrstuv", Tenant: "tenant", Subject: "owner", Method: "password", Assurance: proofauthentication.AssuranceSingleFactor, Purpose: "identity.password.verify", Audience: "organization-action", IssuedAt: at, ExpiresAt: at.Add(5 * time.Minute)}, SessionID: "session", SessionVersion: 1, Action: string(organization.OwnerTransfer)},
 	}
 }
 
@@ -66,13 +67,15 @@ func TestOwnerTransferOperationRequestPreservesOriginalProofSyntax(t *testing.T)
 		"overflow org version":    func(r *organization.OwnerTransferOperationRequest) { r.OrganizationVersion = ^uint64(0) },
 		"overflow source version": func(r *organization.OwnerTransferOperationRequest) { r.SourceVersion = ^uint64(0) },
 		"overflow target version": func(r *organization.OwnerTransferOperationRequest) { r.TargetVersion = ^uint64(0) },
-		"missing proof":           func(r *organization.OwnerTransferOperationRequest) { r.Proof = authentication.ReauthenticationProof{} },
-		"foreign proof tenant":    func(r *organization.OwnerTransferOperationRequest) { r.Proof.Proof.Tenant = "other" },
-		"missing proof subject":   func(r *organization.OwnerTransferOperationRequest) { r.Proof.Proof.Subject = "" },
-		"invalid proof id":        func(r *organization.OwnerTransferOperationRequest) { r.Proof.Proof.ID = "short" },
-		"wrong method":            func(r *organization.OwnerTransferOperationRequest) { r.Proof.Proof.Method = "passkey" },
+		"missing proof": func(r *organization.OwnerTransferOperationRequest) {
+			r.Proof = proofauthentication.ReauthenticationProof{}
+		},
+		"foreign proof tenant":  func(r *organization.OwnerTransferOperationRequest) { r.Proof.Proof.Tenant = "other" },
+		"missing proof subject": func(r *organization.OwnerTransferOperationRequest) { r.Proof.Proof.Subject = "" },
+		"invalid proof id":      func(r *organization.OwnerTransferOperationRequest) { r.Proof.Proof.ID = "short" },
+		"wrong method":          func(r *organization.OwnerTransferOperationRequest) { r.Proof.Proof.Method = "passkey" },
 		"wrong assurance": func(r *organization.OwnerTransferOperationRequest) {
-			r.Proof.Proof.Assurance = authentication.AssuranceMultiFactor
+			r.Proof.Proof.Assurance = proofauthentication.AssuranceMultiFactor
 		},
 		"wrong purpose": func(r *organization.OwnerTransferOperationRequest) {
 			r.Proof.Proof.Purpose = "identity.password.change"
@@ -170,7 +173,7 @@ func FuzzOwnerTransferOperationRequestBoundary(f *testing.F) {
 		case 3:
 			r.Authentication.Bearer = authentication.NewBearerCredential(value)
 		case 4:
-			r.Proof.Proof.ID = authentication.ProofID(value)
+			r.Proof.Proof.ID = proofauthentication.ProofID(value)
 		case 5:
 			r.Proof.Proof.Audience = value
 		case 6:

@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	authentication "github.com/faustbrian/go-authentication/v2"
+	proofauthentication "github.com/faustbrian/go-authentication/v3"
 	"github.com/faustbrian/go-authorization/v3"
 	"github.com/faustbrian/go-clock"
 	identity "github.com/faustbrian/go-identity"
@@ -338,11 +339,11 @@ type CommandInput struct {
 	RoleBinding                                      RoleBinding
 	TeamRoleBinding                                  TeamRoleBinding
 	DynamicRoles                                     DynamicRoleConfig
-	OwnerTransferProof                               authentication.ReauthenticationProof
+	OwnerTransferProof                               proofauthentication.ReauthenticationProof
 	Lifecycle                                        LifecycleConfig
 	LifecycleState                                   LifecycleState
 	LifecycleReason                                  string
-	LifecycleProof                                   authentication.ReauthenticationProof
+	LifecycleProof                                   proofauthentication.ReauthenticationProof
 	// ActiveOrganization is present only for ActiveSet and retains session's
 	// exact source/successor with an original exclusive admission deadline.
 	ActiveOrganization           session.OrganizationSelectionCommand

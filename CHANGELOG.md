@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Consume authentication v3 proof and assurance contracts for owner transfer,
+  lifecycle actions and active-organization sessions. Bearer credentials retain
+  the stable v2 API; proof scope, freshness and durable effects are unchanged.
+
 - Expose a shared lifecycle result for consumers that must distinguish pending
   cleanup, unknown outcomes, limited completion, and deletion. Validate the
   exact cascade ID and generation and clone limitation details at ownership

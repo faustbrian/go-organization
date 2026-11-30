@@ -9,6 +9,7 @@ import (
 	"time"
 
 	authentication "github.com/faustbrian/go-authentication/v2"
+	proofauthentication "github.com/faustbrian/go-authentication/v3"
 	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
 	organization "github.com/faustbrian/go-organization"
@@ -51,7 +52,7 @@ func lifecycleOperationRequest(t testing.TB) organization.LifecycleOperationRequ
 	return organization.LifecycleOperationRequest{
 		Authentication: organization.Authentication{TenantID: "tenant", Bearer: authentication.NewBearerCredential("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")},
 		IdempotencyKey: key, OrganizationID: "org", OrganizationVersion: 1, Reason: "maintenance", CorrelationID: "lifecycle",
-		Proof: authentication.ReauthenticationProof{Proof: authentication.Proof{ID: "abcdefghijklmnopqrstuv", Tenant: "tenant", Subject: "owner", Method: "password", Assurance: authentication.AssuranceSingleFactor, Purpose: "identity.password.verify", Audience: "organization-action", IssuedAt: at, ExpiresAt: at.Add(5 * time.Minute)}, SessionID: "session", SessionVersion: 1, Action: string(organization.Archive)},
+		Proof: proofauthentication.ReauthenticationProof{Proof: proofauthentication.Proof{ID: "abcdefghijklmnopqrstuv", Tenant: "tenant", Subject: "owner", Method: "password", Assurance: proofauthentication.AssuranceSingleFactor, Purpose: "identity.password.verify", Audience: "organization-action", IssuedAt: at, ExpiresAt: at.Add(5 * time.Minute)}, SessionID: "session", SessionVersion: 1, Action: string(organization.Archive)},
 	}
 }
 
@@ -101,16 +102,16 @@ func TestLifecycleOperationRequestRetainsBoundedOriginalProof(t *testing.T) {
 		"long reason":           func(r *organization.LifecycleOperationRequest) { r.Reason = strings.Repeat("r", 65) },
 		"space reason":          func(r *organization.LifecycleOperationRequest) { r.Reason = "not free text" },
 		"control reason":        func(r *organization.LifecycleOperationRequest) { r.Reason = "maintenance\n" },
-		"missing proof":         func(r *organization.LifecycleOperationRequest) { r.Proof = authentication.ReauthenticationProof{} },
+		"missing proof":         func(r *organization.LifecycleOperationRequest) { r.Proof = proofauthentication.ReauthenticationProof{} },
 		"foreign proof tenant":  func(r *organization.LifecycleOperationRequest) { r.Proof.Proof.Tenant = "other" },
 		"missing proof subject": func(r *organization.LifecycleOperationRequest) { r.Proof.Proof.Subject = "" },
 		"short proof id":        func(r *organization.LifecycleOperationRequest) { r.Proof.Proof.ID = "short" },
 		"long proof id": func(r *organization.LifecycleOperationRequest) {
-			r.Proof.Proof.ID = authentication.ProofID(strings.Repeat("p", 129))
+			r.Proof.Proof.ID = proofauthentication.ProofID(strings.Repeat("p", 129))
 		},
 		"foreign proof method": func(r *organization.LifecycleOperationRequest) { r.Proof.Proof.Method = "passkey" },
 		"foreign proof assurance": func(r *organization.LifecycleOperationRequest) {
-			r.Proof.Proof.Assurance = authentication.Assurance(255)
+			r.Proof.Proof.Assurance = proofauthentication.Assurance(255)
 		},
 		"foreign proof purpose":  func(r *organization.LifecycleOperationRequest) { r.Proof.Proof.Purpose = "identity.password.change" },
 		"missing proof audience": func(r *organization.LifecycleOperationRequest) { r.Proof.Proof.Audience = "" },
@@ -179,7 +180,7 @@ func FuzzLifecycleOperationRequestBoundary(f *testing.F) {
 		case 3:
 			r.Authentication.Bearer = authentication.NewBearerCredential(value)
 		case 4:
-			r.Proof.Proof.ID = authentication.ProofID(value)
+			r.Proof.Proof.ID = proofauthentication.ProofID(value)
 		case 5:
 			r.Proof.Proof.Audience = value
 		case 6:
