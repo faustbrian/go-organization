@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add opt-in forward-only storage for canonical organization directory
+  mappings. It binds a source key to one same-tenant organization, preserves
+  tombstones, and does not backfill or change existing organization authority.
+
 - Expose the native organization credential authority in
   `postgres/credentialauthority` without importing password workflows. The
   existing repository delegates to the same primary observations and Work
