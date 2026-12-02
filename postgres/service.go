@@ -62,6 +62,9 @@ func NewService(p *Contributor, c ServiceConfig) (*Service, error) {
 	if p.selection != nil && c.Risk.ValidateCounterOnlyOperation(risk.Action(organization.ActiveSet)) != nil {
 		return nil, organization.ErrInvalidInput
 	}
+	if p.config.DirectoryImport.valid() && c.Risk.ValidateCounterOnlyOperation(risk.Action(directoryOrganizationImport)) != nil {
+		return nil, organization.ErrInvalidInput
+	}
 	if p.config.OwnerTransferPrimary != nil && !p.config.OwnerTransferPrimary.Matches(string(organization.OwnerTransfer), c.Core.OwnerTransferAudience) {
 		return nil, organization.ErrInvalidInput
 	}
@@ -96,11 +99,12 @@ func NewService(p *Contributor, c ServiceConfig) (*Service, error) {
 // or an unknown outcome, use Recovery with current authentication instead.
 type PreparedCommand struct{ state *preparedState }
 type preparedState struct {
-	owner   *Service
-	core    organization.Command
-	native  identity.Command
-	plan    kernel.CommandPlan
-	binding identity.CommandBinding
+	owner                 *Service
+	core                  organization.Command
+	native                identity.Command
+	plan                  kernel.CommandPlan
+	binding               identity.CommandBinding
+	directoryImportCaller authorization.DecisionContext
 }
 
 // Recovery contains only the original exact safe scope, never a bearer/proof.
@@ -263,12 +267,13 @@ func (s *Service) plan(c identity.Command, counters kernel.CommandCounterPlan, n
 		return s.activeOrganizationPlan(c, counters, now, n)
 	}
 	event, action := events(n.operation)
+	after := commandOrganizationSuccessor(n)
 	builder, e := audit.NewBuilder(audit.BuilderConfig{})
 	if e != nil {
 		return kernel.CommandPlan{}, organization.ErrUnavailable
 	}
 	b := spec.Binding
-	seed, e := builder.Build(audit.RecordInput{OccurredAt: now, Action: action, Outcome: audit.OutcomeSucceeded, Actor: audit.ActorInput{Kind: audit.ActorHuman, ID: string(b.ActorID)}, Subject: audit.SubjectInput{Type: "organization", ID: b.RecordID}, Context: audit.ContextInput{TenantID: string(b.TenantID), CorrelationID: b.CorrelationID}, Policy: audit.PolicyMetadata{PolicyID: b.PolicyID, Version: strconv.FormatUint(b.PolicyVersion, 10)}, Changes: audit.ChangeSetInput{Redacted: true}, Attributes: map[string]string{"command.id": string(b.CommandID), "aggregate.type": "organization", "aggregate.id": b.RecordID, "aggregate.before_version": strconv.FormatUint(n.org.Version, 10), "aggregate.after_version": strconv.FormatUint(n.org.Version+1, 10), "retention.class": "protected"}})
+	seed, e := builder.Build(audit.RecordInput{OccurredAt: now, Action: action, Outcome: audit.OutcomeSucceeded, Actor: audit.ActorInput{Kind: audit.ActorHuman, ID: string(b.ActorID)}, Subject: audit.SubjectInput{Type: "organization", ID: b.RecordID}, Context: audit.ContextInput{TenantID: string(b.TenantID), CorrelationID: b.CorrelationID}, Policy: audit.PolicyMetadata{PolicyID: b.PolicyID, Version: strconv.FormatUint(b.PolicyVersion, 10)}, Changes: audit.ChangeSetInput{Redacted: true}, Attributes: map[string]string{"command.id": string(b.CommandID), "aggregate.type": "organization", "aggregate.id": b.RecordID, "aggregate.before_version": strconv.FormatUint(n.org.Version, 10), "aggregate.after_version": strconv.FormatUint(after, 10), "retention.class": "protected"}})
 	if e != nil {
 		return kernel.CommandPlan{}, organization.ErrInvalidInput
 	}
@@ -276,7 +281,7 @@ func (s *Service) plan(c identity.Command, counters kernel.CommandCounterPlan, n
 	if e != nil {
 		return kernel.CommandPlan{}, organization.ErrInvalidInput
 	}
-	return s.config.Coordinator.PrepareCommandPlan(b, c, kernel.CommandPlan{Contributors: append([]kernel.ContributorDescriptor(nil), s.contributors...), Feature: &kernel.FeatureRegistration{Contributor: s.participant.Descriptor(), Operation: spec.Operation}, SubjectType: "organization", Lifecycle: &kernel.LifecyclePlan{EventType: event, BeforeVersion: n.org.Version, AfterVersion: n.org.Version + 1}, CommandCounters: &counters, Audits: []kernel.AuditPlan{{EventType: action, SchemaVersion: 1, Required: true, RequiredRecordCount: 1, MaxRecordBytes: 16384, MaxAggregateBytes: 16384, RetentionPolicyVersion: 1, RetentionClass: "protected", BindingDigest: digest}}})
+	return s.config.Coordinator.PrepareCommandPlan(b, c, kernel.CommandPlan{Contributors: append([]kernel.ContributorDescriptor(nil), s.contributors...), Feature: &kernel.FeatureRegistration{Contributor: s.participant.Descriptor(), Operation: spec.Operation}, SubjectType: "organization", Lifecycle: &kernel.LifecyclePlan{EventType: event, BeforeVersion: n.org.Version, AfterVersion: after}, CommandCounters: &counters, Audits: []kernel.AuditPlan{{EventType: action, SchemaVersion: 1, Required: true, RequiredRecordCount: 1, MaxRecordBytes: 16384, MaxAggregateBytes: 16384, RetentionPolicyVersion: 1, RetentionClass: "protected", BindingDigest: digest}}})
 }
 
 // Execute attempts the exact prepared mutation once through the native scoped
@@ -287,6 +292,9 @@ func (s *Service) Execute(ctx context.Context, p PreparedCommand) (organization.
 		return organization.StoreResult{}, organization.ErrInvalidInput
 	}
 	u := &unitOfWork{service: s, prepared: p.state}
+	if organization.Operation(p.state.binding.OperationID) == directoryOrganizationImport {
+		return s.executeDirectoryOrganizationImport(ctx, p.state, u)
+	}
 	return s.core.Execute(ctx, p.state.core, u)
 }
 
@@ -436,6 +444,7 @@ type recoveryInput struct {
 	organization organization.Organization
 	member       organization.Member
 	leave        *leaveRecoveryAdmission
+	lifecycle    bool
 }
 
 // Recovery policy callbacks are not authority leases. Re-read the submitted
@@ -468,7 +477,7 @@ func (s *Service) revalidateRecovery(ctx context.Context, r *recoveryInput) erro
 			return err
 		}
 	} else if r.organization.Version != 0 {
-		view, err := s.participant.repository.Read(ctx, organization.Query{Operation: organization.Get, TenantID: b.TenantID, ActorID: identity.UserID(b.ActorID), OrganizationID: organization.ID(b.RecordID), Lifecycle: isLifecycleMutation(organization.Operation(b.OperationID))})
+		view, err := s.participant.repository.Read(ctx, organization.Query{Operation: organization.Get, TenantID: b.TenantID, ActorID: identity.UserID(b.ActorID), OrganizationID: organization.ID(b.RecordID), Lifecycle: r.lifecycle || isLifecycleMutation(organization.Operation(b.OperationID))})
 		if err != nil {
 			return err
 		}
@@ -516,6 +525,14 @@ func (u *unitOfWork) Execute(ctx context.Context, c organization.Command) (organ
 	s, p := u.service, u.prepared
 	reservation, receipt, e := s.config.Coordinator.ReserveCommand(ctx, p.binding, p.native, p.plan)
 	if e != nil || reservation == (kernel.Reservation{}) {
+		if (receipt.Outcome == identity.CommitOutcomeCommitted || receipt.Outcome == identity.CommitOutcomeNotCommitted) && organization.Operation(p.binding.OperationID) == directoryOrganizationImport {
+			bearer, ok := p.native.SessionToken()
+			if !ok {
+				return organization.StoreResult{}, organization.ErrForbidden
+			}
+			return s.RecoverDirectoryOrganizationImport(ctx, organization.Authentication{TenantID: p.binding.TenantID, Bearer: bearer},
+				p.directoryImportCaller, Recovery{Binding: p.binding})
+		}
 		if (p.binding.OperationID == string(organization.ActiveSet) || p.binding.OperationID == string(organization.UpdateMember) || isDomainMutation(organization.Operation(p.binding.OperationID)) || isDynamicRoleMutation(organization.Operation(p.binding.OperationID)) || isLifecycleMutation(organization.Operation(p.binding.OperationID))) && e == nil && receipt.Outcome != identity.CommitOutcomeInvalid {
 			// Terminal replay skips Apply's protected admission. Use current
 			// session/membership/action/query authority for historical disclosure,
@@ -581,5 +598,9 @@ func mutationResult(b identity.CommandBinding, r identity.CommandResult) organiz
 	return organization.StoreResult{Receipt: r, OrganizationID: organization.ID(b.RecordID), MemberID: b.UserID}
 }
 func unknown(b identity.CommandBinding) identity.CommandResult {
-	return identity.CommandResult{Binding: b, Outcome: identity.CommitOutcomeUnknown, Feature: &identity.FeatureReceipt{Operation: organization.Operation(b.OperationID).Descriptor()}}
+	op := organization.Operation(b.OperationID).Descriptor()
+	if organization.Operation(b.OperationID) == directoryOrganizationImport {
+		op = directoryOrganizationImportOperation()
+	}
+	return identity.CommandResult{Binding: b, Outcome: identity.CommitOutcomeUnknown, Feature: &identity.FeatureReceipt{Operation: op}}
 }

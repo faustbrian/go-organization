@@ -8,13 +8,11 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
 
-	auth "github.com/faustbrian/go-authentication/v2"
+	auth "github.com/faustbrian/go-authentication/v3"
 	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
 	passwordpg "github.com/faustbrian/go-identity/password/postgres"
-	"github.com/faustbrian/go-identity/session"
 	organization "github.com/faustbrian/go-organization"
 	organizationpg "github.com/faustbrian/go-organization/postgres"
 	primitive "github.com/faustbrian/go-password/v2"
@@ -33,19 +31,6 @@ func assertLifecycleProofConsumed(t *testing.T, ctx context.Context, pool *datab
 	if e != nil || !consumed {
 		t.Fatal("lifecycle did not consume exact password proof for original command/action", e)
 	}
-}
-
-func lifecyclePrimaries(t *testing.T, source *passwordpg.ReauthenticationService) (*passwordpg.ActionPrimarySource, *passwordpg.ActionPrimarySource) {
-	t.Helper()
-	makeSource := func(op organization.Operation) *passwordpg.ActionPrimarySource {
-		t.Helper()
-		s, e := passwordpg.NewActionPrimarySource(source, passwordpg.ActionPrimaryConfig{Action: string(op), Audience: transferAudience, MaximumAge: 15 * time.Minute, Transport: session.CredentialBearer})
-		if e != nil {
-			t.Fatal(e)
-		}
-		return s
-	}
-	return makeSource(organization.Archive), makeSource(organization.Restore)
 }
 
 func issueLifecycleProof(t *testing.T, ctx context.Context, source *passwordpg.ReauthenticationService, a organization.Authentication, user identity.UserID, revision uint64, op organization.Operation) auth.ReauthenticationProof {

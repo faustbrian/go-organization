@@ -12,7 +12,7 @@ import (
 
 	"github.com/faustbrian/go-audit"
 	auditpg "github.com/faustbrian/go-audit/postgres"
-	auth "github.com/faustbrian/go-authentication/v2"
+	auth "github.com/faustbrian/go-authentication/v3"
 	"github.com/faustbrian/go-authorization/v3"
 	"github.com/faustbrian/go-clock"
 	identity "github.com/faustbrian/go-identity"
@@ -237,6 +237,19 @@ SELECT tenant_id,user_id,1,0,decode(md5(tenant_id||':'||user_id),'hex'),'identit
 	}
 	f.compose(t)
 	return &ownerFixture{orgFixture: f, proofOwner: source}
+}
+
+func lifecyclePrimaries(t *testing.T, source *passwordpg.ReauthenticationService) (*passwordpg.ActionPrimarySource, *passwordpg.ActionPrimarySource) {
+	t.Helper()
+	makeSource := func(op organization.Operation) *passwordpg.ActionPrimarySource {
+		t.Helper()
+		s, e := passwordpg.NewActionPrimarySource(source, passwordpg.ActionPrimaryConfig{Action: string(op), Audience: transferAudience, MaximumAge: 15 * time.Minute, Transport: session.CredentialBearer})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return s
+	}
+	return makeSource(organization.Archive), makeSource(organization.Restore)
 }
 
 func issueTransferProof(t *testing.T, ctx context.Context, source *passwordpg.ReauthenticationService, a organization.Authentication, user identity.UserID, revision uint64, candidate string, operation ...organization.Operation) auth.ReauthenticationProof {

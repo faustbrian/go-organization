@@ -48,6 +48,7 @@ type ContributorConfig struct {
 	// OrganizationSelectionMigrationSource and compose its selected reader
 	// with this Repository as OrganizationSessionAuthority before use.
 	ActiveOrganization bool
+	DirectoryImport    DirectoryOrganizationImportConfig
 }
 
 // Contributor is an immutable open registered participant, not a coordinator or
@@ -84,6 +85,9 @@ type Contributor struct {
 var _ kernel.FeatureCommitContributor = (*Contributor)(nil)
 
 func NewContributor(repository *Repository, c ContributorConfig) (*Contributor, error) {
+	if c.DirectoryImport != (DirectoryOrganizationImportConfig{}) && !c.DirectoryImport.valid() {
+		return nil, organization.ErrInvalidInput
+	}
 	if c.DomainEvidence != nil && (c.DomainEvidence.observer == nil || c.DomainEvidence.key == ([32]byte{}) || c.Domains.EvidenceMaximumAge == 0) {
 		return nil, organization.ErrInvalidInput
 	}
@@ -120,6 +124,9 @@ func (*Contributor) Descriptor() kernel.ContributorDescriptor {
 }
 func (p *Contributor) FeatureOperations() []identity.FeatureOperation {
 	ops := []identity.FeatureOperation{organization.Create.Descriptor(), organization.Update.Descriptor(), organization.AddMember.Descriptor(), organization.UpdateMember.Descriptor(), organization.RemoveMember.Descriptor(), organization.LeaveMember.Descriptor()}
+	if p != nil && p.config.DirectoryImport.valid() {
+		ops = append(ops, directoryOrganizationImportOperation())
+	}
 	if p != nil && p.selection != nil {
 		ops = append(ops, organization.ActiveSet.Descriptor())
 	}
@@ -176,6 +183,7 @@ type nativeCommand struct {
 	lifecycleReason                         string
 	actorFactorVersion, targetFactorVersion uint64
 	selection                               session.OrganizationSelectionCommand
+	directoryImport                         *directoryOrganizationImportIntent
 }
 
 func text(name, value string) identity.FeatureField {
@@ -264,7 +272,13 @@ func (p *Contributor) decode(command identity.Command) (nativeCommand, error) {
 		return bad()
 	}
 	op := organization.Operation(s.Binding.OperationID)
-	if s.Operation != op.Descriptor() || s.Operation.Validate() != nil || s.Binding.ActorKind != authorization.SubjectUser || s.Binding.PolicyID != p.config.PolicyID || s.Binding.PolicyVersion != p.config.PolicyVersion {
+	if s.Binding.ActorKind != authorization.SubjectUser || s.Binding.PolicyID != p.config.PolicyID || s.Binding.PolicyVersion != p.config.PolicyVersion {
+		return bad()
+	}
+	if op == directoryOrganizationImport {
+		return p.decodeDirectoryImport(s)
+	}
+	if s.Operation != op.Descriptor() || s.Operation.Validate() != nil {
 		return bad()
 	}
 	if op == organization.ActiveSet {
@@ -465,7 +479,7 @@ func (p *Contributor) ValidateFeatureCommand(command identity.Command, plan kern
 		return p.validateActiveOrganizationPlan(c, plan)
 	}
 	event, action := events(c.operation)
-	if plan.Feature == nil || plan.Feature.Contributor != p.Descriptor() || plan.Feature.Operation != c.spec.Operation || plan.SubjectType != "organization" || plan.Lifecycle == nil || plan.Lifecycle.EventType != event || plan.Lifecycle.BeforeVersion != c.org.Version || plan.Lifecycle.AfterVersion != c.org.Version+1 || len(plan.Audits) != 1 || plan.Audits[0].EventType != action || plan.Audits[0].RetentionClass != "protected" || plan.Capability != nil || plan.Delivery != nil || plan.CommandCounters == nil {
+	if plan.Feature == nil || plan.Feature.Contributor != p.Descriptor() || plan.Feature.Operation != c.spec.Operation || plan.SubjectType != "organization" || plan.Lifecycle == nil || plan.Lifecycle.EventType != event || plan.Lifecycle.BeforeVersion != c.org.Version || plan.Lifecycle.AfterVersion != commandOrganizationSuccessor(c) || len(plan.Audits) != 1 || plan.Audits[0].EventType != action || plan.Audits[0].RetentionClass != "protected" || plan.Capability != nil || plan.Delivery != nil || plan.CommandCounters == nil {
 		return organization.ErrInvalidInput
 	}
 	return nil
@@ -473,6 +487,8 @@ func (p *Contributor) ValidateFeatureCommand(command identity.Command, plan kern
 
 func events(op organization.Operation) (string, string) {
 	switch op {
+	case directoryOrganizationImport:
+		return "organization.directory_imported.v1", string(op)
 	case organization.Archive:
 		return "organization.archived.v1", string(op)
 	case organization.Restore:
@@ -651,6 +667,11 @@ func (p *Contributor) CheckFeatureCommit(ctx context.Context, w kernel.Work, com
 			return err
 		}
 		return p.selection.Check(ctx, w, p, command)
+	}
+	if c.directoryImport != nil {
+		if err := p.checkDirectoryImportSource(ctx, w, c); err != nil {
+			return err
+		}
 	}
 	if c.operation == organization.OwnerTransfer {
 		primary, err := p.restoreTransfer(ctx, c, command)

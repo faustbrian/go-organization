@@ -23,7 +23,8 @@ import (
 
 	"github.com/faustbrian/go-audit"
 	auditpg "github.com/faustbrian/go-audit/postgres"
-	auth "github.com/faustbrian/go-authentication/v2"
+	bearerauth "github.com/faustbrian/go-authentication/v2"
+	auth "github.com/faustbrian/go-authentication/v3"
 	"github.com/faustbrian/go-authorization/v3"
 	"github.com/faustbrian/go-clock"
 	identifier "github.com/faustbrian/go-identifier/v2"
@@ -257,7 +258,7 @@ func genuineSelectionSignin(t *testing.T, ctx context.Context, pool *database.Po
 		t.Fatal(err)
 	}
 	caller := authorization.DecisionContext{PolicyRevision: 9, Request: authorization.Request{Subject: authorization.Subject{Kind: authorization.SubjectServiceAccount, ID: baselineActor}, Tenant: baselineTenant, Action: "identity.password.signin", Resource: authorization.Resource{Type: "identity.request-admission", ID: "identity.password.signin"}}}
-	result, err := service.Signin(ctx, password.SigninRequest{TenantID: baselineTenant, PreAuthID: b.Binding.ID, Cookie: auth.NewBearerCredential(wire), Identifier: input, Password: secret, Remember: remember, Caller: caller, Origin: c.Origins[0], CallbackURL: c.CallbackURLs[0], Network: "127.0.0.1", Device: "selection-consumer"})
+	result, err := service.Signin(ctx, password.SigninRequest{TenantID: baselineTenant, PreAuthID: b.Binding.ID, Cookie: bearerauth.NewBearerCredential(wire), Identifier: input, Password: secret, Remember: remember, Caller: caller, Origin: c.Origins[0], CallbackURL: c.CallbackURLs[0], Network: "127.0.0.1", Device: "selection-consumer"})
 	if err != nil || result.State != auth.SignInStateAuthenticated || result.Transport != password.BearerSignin || result.Issuance.CommitOutcome != identity.CommitOutcomeCommitted || result.Issuance.Session.CSRFState() != (session.CSRFState{}) {
 		t.Fatal("actual registered password bearer issuance", err)
 	}
@@ -269,7 +270,7 @@ func genuineSelectionSignin(t *testing.T, ctx context.Context, pool *database.Po
 	if err != nil {
 		t.Fatal("original issued bearer unavailable")
 	}
-	return organization.Authentication{TenantID: baselineTenant, Bearer: auth.NewBearerCredential(wire)}, spec.UserID
+	return organization.Authentication{TenantID: baselineTenant, Bearer: bearerauth.NewBearerCredential(wire)}, spec.UserID
 }
 
 // Only these explicit provider seams are controlled. Capability issuance,
@@ -540,7 +541,7 @@ func newActiveOrganizationFixture(t *testing.T) *activeOrganizationFixture {
 		if status != 200 || json.Unmarshal(body, &cookieSignin) != nil || !cookieSignin.SignedIn || len(cookies) != 1 {
 			t.Fatal("unchanged genuine cookie signin", status)
 		}
-		cookieMember = organization.Authentication{TenantID: baselineTenant, Bearer: auth.NewBearerCredential(cookies[0].Value)}
+		cookieMember = organization.Authentication{TenantID: baselineTenant, Bearer: bearerauth.NewBearerCredential(cookies[0].Value)}
 		signin := func() (organization.Authentication, identity.UserID) {
 			return genuineSelectionSignin(t, ctx, pool, graph.signin, nativeSignin, address, candidate)
 		}

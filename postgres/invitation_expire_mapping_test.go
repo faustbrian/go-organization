@@ -7,6 +7,7 @@ import (
 	"time"
 
 	auth "github.com/faustbrian/go-authentication/v2"
+	proof "github.com/faustbrian/go-authentication/v3"
 	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
 	"github.com/faustbrian/go-identity/session"
@@ -40,7 +41,7 @@ func TestInvitationExpiryMappingBindsOnlyChangedReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	issued := at.Add(-time.Second)
-	record, err := session.NewSession(session.SessionSpec{SessionID: "session-a", FamilyID: "family-a", TenantID: "tenant-a", UserID: "actor", Audience: "organization-test", Version: 1, FamilyVersion: 1, Remember: remember, Authority: authority, Lookup: digest, IssuedAt: issued, LastActivityAt: issued, Authentication: session.AuthenticationMetadata{Kind: session.AuthenticationVerified, Proof: auth.Proof{ID: "abcdefghijklmnopqrstuv", Tenant: "tenant-a", Subject: "actor", Method: "password", Assurance: auth.AssuranceSingleFactor, Purpose: "session-issue", Audience: "organization-test", IssuedAt: issued.Add(-time.Second), ExpiresAt: issued.Add(time.Minute)}, ProofVersion: 1, CredentialID: "password-a", CredentialVersion: 1}})
+	record, err := session.NewSession(session.SessionSpec{SessionID: "session-a", FamilyID: "family-a", TenantID: "tenant-a", UserID: "actor", Audience: "organization-test", Version: 1, FamilyVersion: 1, Remember: remember, Authority: authority, Lookup: digest, IssuedAt: issued, LastActivityAt: issued, Authentication: session.AuthenticationMetadata{Kind: session.AuthenticationVerified, Proof: proof.Proof{ID: "abcdefghijklmnopqrstuv", Tenant: "tenant-a", Subject: "actor", Method: "password", Assurance: proof.AssuranceSingleFactor, Purpose: "session-issue", Audience: "organization-test", IssuedAt: issued.Add(-time.Second), ExpiresAt: issued.Add(time.Minute)}, ProofVersion: 1, CredentialID: "password-a", CredentialVersion: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}

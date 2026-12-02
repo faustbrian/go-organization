@@ -62,6 +62,11 @@ func (p *Contributor) ApplyFeature(ctx context.Context, w kernel.Work, command i
 	if e = p.admit(ctx, w, c, command, false); e != nil {
 		return identity.FeatureReceipt{}, e
 	}
+	if c.directoryImport != nil {
+		if e = p.checkDirectoryImportSource(ctx, w, c); e != nil {
+			return identity.FeatureReceipt{}, e
+		}
+	}
 	if c.operation == organization.OwnerTransfer || isLifecycleMutation(c.operation) {
 		if e = primary.Consume(ctx, w, p, command); e != nil {
 			return identity.FeatureReceipt{}, e
@@ -75,7 +80,16 @@ func (p *Contributor) ApplyFeature(ctx context.Context, w kernel.Work, command i
 	if e = lockMembershipTenant(ctx, w, b.TenantID); e != nil {
 		return identity.FeatureReceipt{}, e
 	}
-	if c.operation == organization.Create {
+	if c.directoryImport != nil {
+		if c.org.Version == 0 {
+			e = p.create(ctx, w, c)
+		} else {
+			e = directoryOrganizationOwner(ctx, w, c.directoryImport.snapshot, c.actor, c.org.Version)
+		}
+		if e == nil {
+			_, e = applyDirectoryOrganizationMapping(ctx, w, c.directoryImport.snapshot)
+		}
+	} else if c.operation == organization.Create {
 		e = p.create(ctx, w, c)
 	} else if c.operation == organization.Update {
 		e = p.update(ctx, w, c)
@@ -94,6 +108,12 @@ func (p *Contributor) ApplyFeature(ctx context.Context, w kernel.Work, command i
 	}
 	if e != nil {
 		return identity.FeatureReceipt{}, e
+	}
+	if c.directoryImport != nil && c.org.Version != 0 {
+		// A source-only write has no sequential organization effect. The
+		// original coordinator journal and mandatory phase records commit
+		// with it; do not manufacture a local lifecycle successor.
+		return identity.FeatureReceipt{Operation: c.spec.Operation, BeforeVersion: c.org.Version, AfterVersion: c.org.Version}, nil
 	}
 	_, fingerprint, _, e := w.FeatureCommandIdentity(p)
 	if e != nil {
@@ -470,6 +490,11 @@ func (p *Contributor) recoverEffect(ctx context.Context, w kernel.RecoveryWork) 
 	}
 	if p == nil || p.repository == nil || feature.Contributor != p.Descriptor() {
 		return kernel.RecoveryUnknown, organization.ErrInvalidInput
+	}
+	if organization.Operation(b.OperationID) == directoryOrganizationImport && life.BeforeVersion != 0 {
+		// An expired source-only command cannot infer noncommit from the
+		// current mapping, which may have advanced since the original work.
+		return kernel.RecoveryUnknown, nil
 	}
 	rows, e := w.Query(ctx, `SELECT tenant_id,organization_id,user_id,actor_id,operation,before_version::text,after_version::text FROM organization.command_effects WHERE command_id=$1`, string(b.CommandID))
 	if e != nil {

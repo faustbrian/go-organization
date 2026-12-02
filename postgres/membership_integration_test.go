@@ -11,11 +11,13 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	auditpg "github.com/faustbrian/go-audit/postgres"
 	auth "github.com/faustbrian/go-authentication/v2"
+	proof "github.com/faustbrian/go-authentication/v3"
 	"github.com/faustbrian/go-authorization/v3"
 	authority "github.com/faustbrian/go-authorization/v3/postgres"
 	"github.com/faustbrian/go-clock"
@@ -78,6 +80,8 @@ type orgFixture struct {
 	ownerTransferPrimary           *passwordpg.ActionPrimarySource
 	lifecycle                      organization.LifecycleConfig
 	archivePrimary, restorePrimary *passwordpg.ActionPrimarySource
+	directoryImport                organizationpg.DirectoryOrganizationImportConfig
+	directoryImportDenyCreate      *atomic.Bool
 }
 
 func migrationBundle(t *testing.T, version migrations.Version, name string, files fs.FS, prefix string) migrations.Migration {
@@ -248,11 +252,16 @@ func (f *orgFixture) composeWithTenantLimit(t *testing.T, maximum uint64) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	f.participant, e = organizationpg.NewContributor(repository, organizationpg.ContributorConfig{Session: sessionpg.Config{Schema: "organization_sessions", MaximumDuration: time.Second}, Profile: f.profile, LookupKeys: map[uint32]session.DigestKey{1: f.key}, PolicyID: "organization", PolicyVersion: 1, MaximumMembers: 100, MaximumPerUser: 100, MaximumPerTenant: maximum, Teams: f.teams, Domains: f.domains, DomainEvidence: f.domainEvidence, DynamicRoles: f.dynamicRoles, OwnerTransferPrimary: f.ownerTransferPrimary, Lifecycle: f.lifecycle, ArchivePrimary: f.archivePrimary, RestorePrimary: f.restorePrimary})
+	f.participant, e = organizationpg.NewContributor(repository, organizationpg.ContributorConfig{Session: sessionpg.Config{Schema: "organization_sessions", MaximumDuration: time.Second}, Profile: f.profile, LookupKeys: map[uint32]session.DigestKey{1: f.key}, PolicyID: "organization", PolicyVersion: 1, MaximumMembers: 100, MaximumPerUser: 100, MaximumPerTenant: maximum, Teams: f.teams, Domains: f.domains, DomainEvidence: f.domainEvidence, DynamicRoles: f.dynamicRoles, OwnerTransferPrimary: f.ownerTransferPrimary, Lifecycle: f.lifecycle, ArchivePrimary: f.archivePrimary, RestorePrimary: f.restorePrimary, DirectoryImport: f.directoryImport})
 	if e != nil {
 		t.Fatal(e)
 	}
-	counters := nativeRisk(t)
+	var counters *riskpg.Repository
+	if f.directoryImport != (organizationpg.DirectoryOrganizationImportConfig{}) {
+		counters = nativeRiskWithPrivilegedSignals(t, []string{"velocity"})
+	} else {
+		counters = nativeRisk(t)
+	}
 	domain, e := kernel.NewRepository(pool, kernel.Config{MaximumDuration: 2 * time.Second})
 	if e != nil {
 		t.Fatal(e)
@@ -283,6 +292,9 @@ func (f *orgFixture) composeWithTenantLimit(t *testing.T, maximum uint64) {
 	f.configuration.Core.DynamicRoles = f.dynamicRoles
 	f.configuration.Core.Domains = f.domains
 	f.configuration.Core.Lifecycle = f.lifecycle
+	if f.directoryImport != (organizationpg.DirectoryOrganizationImportConfig{}) {
+		f.configuration.Authorization = organizationImportPolicy{denyCreate: f.directoryImportDenyCreate, tenant: f.directoryImport.TenantID}
+	}
 	if f.ownerTransferPrimary != nil {
 		f.configuration.Core.OwnerTransferAudience = transferAudience
 	}
@@ -293,11 +305,15 @@ func (f *orgFixture) composeWithTenantLimit(t *testing.T, maximum uint64) {
 }
 
 func nativeRisk(t *testing.T) *riskpg.Repository {
+	return nativeRiskWithPrivilegedSignals(t, []string{"status", "velocity"})
+}
+
+func nativeRiskWithPrivilegedSignals(t *testing.T, privilegedSignals []string) *riskpg.Repository {
 	t.Helper()
 	policy, e := risk.NewPolicy(risk.PolicyConfig{Version: 1, Limits: risk.VelocityLimits{MaxDimensions: 4, MaxCounters: 16, MaxWindow: time.Hour, MaxLimit: 120, KeyBytes: 64, RetryAfterMax: time.Hour}, Profiles: []risk.Profile{
 		{Class: risk.Authentication, Phase: risk.BeforeCredential, Dimensions: []risk.Dimension{risk.TenantDimension, risk.NetworkDimension, risk.DeviceDimension, risk.IdentifierDimension}, Window: 5 * time.Minute, Limit: 10, ThresholdAction: risk.Throttle, EvidenceTTL: 5 * time.Minute, Unknown: risk.DenyUnknown, MaxCounters: 4, RequiredSignals: []string{"status", "velocity"}},
 		{Class: risk.CredentialMutation, Phase: risk.ReserveWithCommand, Dimensions: []risk.Dimension{risk.TenantDimension, risk.SubjectDimension, risk.SessionDimension, risk.NetworkDimension}, Window: 15 * time.Minute, Limit: 5, ThresholdAction: risk.Deny, EvidenceTTL: 15 * time.Minute, Unknown: risk.DenyUnknown, MaxCounters: 4, RequiredSignals: []string{"status", "velocity"}},
-		{Class: risk.Privileged, Phase: risk.ReserveWithCommand, Dimensions: []risk.Dimension{risk.TenantDimension, risk.ActorDimension, risk.ResourceDimension, risk.NetworkDimension}, Window: time.Hour, Limit: 20, ThresholdAction: risk.Deny, EvidenceTTL: 15 * time.Minute, Unknown: risk.DenyUnknown, MaxCounters: 4, RequiredSignals: []string{"status", "velocity"}},
+		{Class: risk.Privileged, Phase: risk.ReserveWithCommand, Dimensions: []risk.Dimension{risk.TenantDimension, risk.ActorDimension, risk.ResourceDimension, risk.NetworkDimension}, Window: time.Hour, Limit: 20, ThresholdAction: risk.Deny, EvidenceTTL: 15 * time.Minute, Unknown: risk.DenyUnknown, MaxCounters: 4, RequiredSignals: privilegedSignals},
 		{Class: risk.StateNeutralRead, Phase: risk.BeforeReturn, Dimensions: []risk.Dimension{risk.TenantDimension, risk.SubjectOrNetworkDimension}, Window: time.Minute, Limit: 120, ThresholdAction: risk.Throttle, EvidenceTTL: time.Minute, Unknown: risk.StepUpWithIndependentFactor, MaxCounters: 2, RequiredSignals: []string{"status", "velocity"}},
 	}})
 	if e != nil {
@@ -366,7 +382,7 @@ func (f *orgFixture) seedUser(t *testing.T, tenant identity.TenantID, user ident
 		t.Fatal(e)
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	metadata := session.AuthenticationMetadata{Kind: session.AuthenticationVerified, Proof: auth.Proof{ID: "abcdefghijklmnopqrstuv", Tenant: string(tenant), Subject: string(user), Method: "password", Assurance: auth.AssuranceSingleFactor, Purpose: "session-issue", Audience: f.profile.Audience, IssuedAt: now.Add(-time.Second), ExpiresAt: now.Add(time.Minute)}, ProofVersion: 1, CredentialID: "password", CredentialVersion: 1}
+	metadata := session.AuthenticationMetadata{Kind: session.AuthenticationVerified, Proof: proof.Proof{ID: "abcdefghijklmnopqrstuv", Tenant: string(tenant), Subject: string(user), Method: "password", Assurance: proof.AssuranceSingleFactor, Purpose: "session-issue", Audience: f.profile.Audience, IssuedAt: now.Add(-time.Second), ExpiresAt: now.Add(time.Minute)}, ProofVersion: 1, CredentialID: "password", CredentialVersion: 1}
 	record, e := session.NewSession(session.SessionSpec{SessionID: sessionID, FamilyID: family, TenantID: tenant, UserID: user, Audience: f.profile.Audience, Version: 1, FamilyVersion: 1, Remember: remember, Authority: vector, Lookup: digest, Authentication: metadata, IssuedAt: now, LastActivityAt: now})
 	if e != nil {
 		t.Fatal(e)

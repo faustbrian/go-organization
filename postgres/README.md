@@ -390,6 +390,31 @@ grant without role eligibility, or mismatched source version cannot grant
 permission. The ordinary organization permission service applies the same
 role limits, deny precedence and final organization epoch checks.
 
+## Canonical organization directory import
+
+Install `DirectoryOrganizationImportMigrationSource` before setting
+`ContributorConfig.DirectoryImport`. The selector binds one tenant, source,
+and service-account authorization scope. Supply a separate admission key
+for this composition and the existing protected counter policy for
+`identity.organization.directory-import`. Disabled compositions do not
+register the operation.
+
+The embedding service must authenticate the source workload independently of
+the owner's bearer, validate the source snapshot, and obtain the workload's
+primary authority epoch. Pass those trusted values and the exact canonical ID
+to `PrepareDirectoryOrganizationImport`, then use `Execute` with that original
+preparation. When creating an organization, the human must also have
+ordinary creation permission and becomes its initial owner. For an existing
+organization, the apparent owner and expected version must still match
+current native authority; the source cannot set local status, metadata, or
+membership.
+
+Use the existing archive operation before recording a tombstone; a later
+local restore does not revive that directory mapping. Keep the original
+preparation for retries. `RecoverDirectoryOrganizationImport` checks both
+current caller authorities before reading the original receipt. It never
+reconstructs success from current local or source data.
+
 ## Directory-owned organization membership
 
 Install `DirectoryMembershipMigrationSource` after the native membership and

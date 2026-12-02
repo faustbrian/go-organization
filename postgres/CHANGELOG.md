@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Enable the opt-in PostgreSQL organization directory importer. Canonical
+  creation uses the normal human-owner operation in the original command
+  transaction. Source-only updates preserve the local version and authority,
+  and a retired source stays retired after a separate local restore.
+
 - Add opt-in forward-only storage for canonical organization directory
   mappings. It binds a source key to one same-tenant organization, preserves
   tombstones, and does not backfill or change existing organization authority.
