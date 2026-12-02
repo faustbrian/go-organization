@@ -15,6 +15,7 @@
       "build_required": true,
       "build_tags": []
     },
-    {"module_directory": "postgres", "directory": "postgres", "name": "postgres", "import_path": "github.com/faustbrian/go-organization/postgres", "kind": "public", "production": true, "executable": true, "coverage_required": true, "build_required": true, "build_tags": []}
+    {"module_directory": "postgres", "directory": "postgres", "name": "postgres", "import_path": "github.com/faustbrian/go-organization/postgres", "kind": "public", "production": true, "executable": true, "coverage_required": true, "build_required": true, "build_tags": []},
+    {"module_directory": "postgres", "directory": "postgres/credentialauthority", "name": "credentialauthority", "import_path": "github.com/faustbrian/go-organization/postgres/credentialauthority", "kind": "public", "production": true, "executable": true, "coverage_required": true, "build_required": true, "build_tags": []}
   ]
 }

@@ -13,6 +13,7 @@ import (
 	kernel "github.com/faustbrian/go-identity/postgres"
 	migrations "github.com/faustbrian/go-migrations/v3"
 	organization "github.com/faustbrian/go-organization"
+	"github.com/faustbrian/go-organization/postgres/credentialauthority"
 	database "github.com/faustbrian/go-postgres"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -26,12 +27,13 @@ type Config struct{ MaximumDuration time.Duration }
 // target user reads to the existing identity owner. Pool shutdown stays caller-
 // owned. Immutable configuration permits concurrent independent operations.
 type Repository struct {
-	pool               *database.Pool
-	directory          *kernel.Repository
-	maximum            time.Duration
-	providerRoleGrants bool
-	directoryTeamRoles DirectoryTeamRoleAuthority
-	roleProjection     *ProviderRoleProjectionConfig
+	pool                *database.Pool
+	directory           *kernel.Repository
+	credentialAuthority *credentialauthority.Repository
+	maximum             time.Duration
+	providerRoleGrants  bool
+	directoryTeamRoles  DirectoryTeamRoleAuthority
+	roleProjection      *ProviderRoleProjectionConfig
 }
 
 var _ organization.Repository = (*Repository)(nil)
@@ -44,7 +46,21 @@ func NewRepository(pool *database.Pool, c Config) (*Repository, error) {
 	if err != nil {
 		return nil, organization.ErrInvalidInput
 	}
-	return &Repository{pool: pool, directory: directory, maximum: c.MaximumDuration}, nil
+	credentials, err := credentialauthority.NewRepository(pool, c.MaximumDuration)
+	if err != nil {
+		return nil, organization.ErrInvalidInput
+	}
+	return &Repository{pool: pool, directory: directory, credentialAuthority: credentials, maximum: c.MaximumDuration}, nil
+}
+
+// CredentialAuthority returns this repository's owned primary authority reader
+// and same-Work fence. It grants no authentication or permission. Nil and
+// uninitialized repositories return nil; the pool remains caller-owned.
+func (r *Repository) CredentialAuthority() *credentialauthority.Repository {
+	if r == nil {
+		return nil
+	}
+	return r.credentialAuthority
 }
 
 // Read rechecks the actor's active membership and organization on every call.

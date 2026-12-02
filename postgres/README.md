@@ -11,6 +11,13 @@ reactivates a removed membership or changes the organization credential epoch.
 
 ## Organization-owned credential authority
 
+Applications that only need the concrete primary credential authority can
+import `github.com/faustbrian/go-organization/postgres/credentialauthority`
+and call `credentialauthority.NewRepository(pool, maximumDuration)`. A caller
+with the existing PostgreSQL organization repository can use
+`repository.CredentialAuthority()` to borrow the same native owner. Neither
+operation grants permission or changes the required schema or Work fences.
+
 Install the optional `CredentialAuthorityMigrationSource` at an unused permanent
 version after the existing organization history before selecting credential
 authority. It adds `credential_version` to the actual organization row, not a

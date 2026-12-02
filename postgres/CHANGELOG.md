@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Expose the native organization credential authority in
+  `postgres/credentialauthority` without importing password workflows. The
+  existing repository delegates to the same primary observations and Work
+  fences, preserving stored state, original deadlines and caller authority.
+
 - Use the session adapter's verified password and single-factor check during
   organization selection recovery so both published proof versions work.
 

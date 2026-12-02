@@ -2,12 +2,9 @@ package postgres
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,6 +18,7 @@ import (
 	"github.com/faustbrian/go-identity/session"
 	sessionpg "github.com/faustbrian/go-identity/session/postgres"
 	organization "github.com/faustbrian/go-organization"
+	"github.com/faustbrian/go-organization/postgres/credentialauthority"
 )
 
 // ContributorConfig fixes the one password/bearer profile and immutable limits.
@@ -640,11 +638,7 @@ func (p *Contributor) admit(ctx context.Context, w kernel.Work, c nativeCommand,
 // digest keeps a full canonical 128-byte organization ID inside the owner's
 // bounded namespace. It supplies no authority or freshness on its own.
 func OrganizationAuthorityScope(tenant identity.TenantID, org organization.ID, user identity.UserID) (authority.AuthorityScope, error) {
-	if !scope(string(tenant)) || !scope(string(org)) || !scope(string(user)) {
-		return authority.AuthorityScope{}, organization.ErrInvalidInput
-	}
-	h := sha256.Sum256([]byte("golib.organization.authorization.v1\x00" + strconv.Itoa(len(org)) + ":" + string(org)))
-	return authority.AuthorityScope{TenantID: authorization.TenantID(tenant), PolicyNamespace: "organization-v1-" + hex.EncodeToString(h[:]), SubjectID: authorization.SubjectID(user)}, nil
+	return credentialauthority.OrganizationAuthorityScope(tenant, org, user)
 }
 
 func (p *Contributor) CheckFeatureCommit(ctx context.Context, w kernel.Work, command identity.Command) error {

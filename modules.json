@@ -273,7 +273,8 @@
           "coverage_required": true,
           "build_required": true,
           "build_tags": []
-        }
+        },
+        {"module_directory": "postgres", "directory": "postgres/credentialauthority", "name": "credentialauthority", "import_path": "github.com/faustbrian/go-organization/postgres/credentialauthority", "kind": "public", "production": true, "executable": true, "coverage_required": true, "build_required": true, "build_tags": []}
       ],
       "purpose": "Experimental native PostgreSQL membership execution, invitation storage/migrations and verified-recipient/delivery metadata reads; complete invitation execution remains unfinished.",
       "lifecycle": "experimental",
@@ -318,10 +319,12 @@
         ],
         "public_package_identifier": "postgres",
         "primary_entry_packages": [
-          "github.com/faustbrian/go-organization/postgres"
+          "github.com/faustbrian/go-organization/postgres",
+          "github.com/faustbrian/go-organization/postgres/credentialauthority"
         ],
         "package_selection": {
-          "github.com/faustbrian/go-organization/postgres": "Experimental native PostgreSQL membership composition; install all native owner migrations before use."
+          "github.com/faustbrian/go-organization/postgres": "Experimental native PostgreSQL membership composition; install all native owner migrations before use.",
+          "github.com/faustbrian/go-organization/postgres/credentialauthority": "Primary organization credential authority observation and Work fences without linking password workflows."
         },
         "lifecycle_status": "active",
         "maturity": "experimental",
