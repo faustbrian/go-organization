@@ -13,7 +13,7 @@ require (
 	github.com/faustbrian/go-clock v1.2.1
 	github.com/faustbrian/go-http-client/v2 v2.1.0
 	github.com/faustbrian/go-identifier/v2 v2.1.0
-	github.com/faustbrian/go-identity v0.0.0-20261130083606-721d265cbcf5
+	github.com/faustbrian/go-identity v0.0.0-20261202082123-efd1808a336b
 	github.com/faustbrian/go-identity/delivery v0.0.0-20261130021044-8a62cfb5d973
 	github.com/faustbrian/go-identity/delivery/postgres v0.0.0-20261130022610-bd61ce6a057a
 	github.com/faustbrian/go-identity/email v0.0.0-20261130091526-b13c306ed19c
@@ -26,7 +26,7 @@ require (
 	github.com/faustbrian/go-identity/otp/postgres v0.0.0-20261130094826-076fe7d3e2d1
 	github.com/faustbrian/go-identity/password v0.0.0-20261130092459-aa8fd86bee9a
 	github.com/faustbrian/go-identity/password/postgres v0.0.0-20261130100526-40c4f1038ccf
-	github.com/faustbrian/go-identity/postgres v0.0.0-20261130085142-e9339d19092d
+	github.com/faustbrian/go-identity/postgres v0.0.0-20261202082547-357089ae64fc
 	github.com/faustbrian/go-identity/reference v0.0.0-20261130114648-6f9140737c24
 	github.com/faustbrian/go-identity/risk v0.0.0-20261202083748-f77433075d22
 	github.com/faustbrian/go-identity/risk/hibp v0.0.0-20261129232516-f70d32512680
@@ -111,6 +111,7 @@ require (
 	github.com/knroy/go-xml/v2 v2.3.1 // indirect
 	github.com/mfridman/interpolate v0.2.0 // indirect
 	github.com/nyaruka/phonenumbers/v2 v2.1.0 // indirect
+	github.com/oklog/ulid/v2 v2.1.2 // indirect
 	github.com/pressly/goose/v3 v3.30.2 // indirect
 	github.com/valkey-io/valkey-go v1.0.80 // indirect
 	go.opentelemetry.io/otel v1.47.0 // indirect

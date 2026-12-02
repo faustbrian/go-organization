@@ -1629,6 +1629,15 @@ owners exercise rollback, contention and lost successful PostgreSQL COMMIT
 responses. Those fast partition fixtures deliberately seed controlled identity
 records; they are not genuine sign-in evidence.
 
+`GOWORK=off go test -tags=integration -run '^TestSharedDirectoryConsumer$' .`
+uses the native user and organization import APIs in one tenant on one
+PostgreSQL database. Both configure the same directory workload, use the
+ULID parser to validate supplied IDs, and retain those IDs verbatim. The
+organization import additionally requires a separate current human owner.
+The test checks retained replay, stale and conflicting snapshots, and
+terminal source mappings; a separate authorized local restore cannot
+resurrect an organization source tombstone.
+
 `TestOrganizationGenuinePasswordConsumer` separately composes public
 `go-identity/reference` owners on the same primary: two users take actual
 signup, native queued verification delivery, capability confirmation and

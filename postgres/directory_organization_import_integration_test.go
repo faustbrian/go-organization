@@ -235,6 +235,11 @@ func TestDirectoryOrganizationImportNativeTombstone(t *testing.T) {
 	f := newOwnerFixture(t, true)
 	tenant := transferTenants["org-test-basic"]
 	installOrganizationImporter(t, f.orgFixture, identity.TenantID(tenant), 312)
+	assertDirectoryOrganizationTombstone(t, f, tenant)
+}
+
+func assertDirectoryOrganizationTombstone(t *testing.T, f *ownerFixture, tenant string) {
+	t.Helper()
 	importRequest := func(version, expected uint64, state organization.DirectoryOrganizationSourceState) organizationpg.DirectoryOrganizationImportRequest {
 		return directoryOrganizationRequest(t, f.orgFixture, identity.TenantID(tenant), version, expected, state)
 	}
@@ -248,8 +253,32 @@ func TestDirectoryOrganizationImportNativeTombstone(t *testing.T) {
 	}
 	initial := importRequest(10, 0, organization.DirectoryOrganizationSourcePresent)
 	initial.Name, initial.Slug = "Archived directory organization", "archive-directory"
-	if result, err := submit(initial); err != nil || result.Receipt.Outcome != identity.CommitOutcomeCommitted {
+	prepared, err := f.service.PrepareDirectoryOrganizationImport(f.ctx, initial, "127.0.0.1")
+	if err != nil {
+		t.Fatal("prepare the initial canonical organization", err)
+	}
+	inserted, err := f.service.Execute(f.ctx, prepared)
+	if err != nil || inserted.Receipt.Outcome != identity.CommitOutcomeCommitted || inserted.OrganizationID != importOrganization {
 		t.Fatal("initial canonical import failed", err)
+	}
+	replayed, err := f.service.Execute(f.ctx, prepared)
+	if err != nil || replayed.Receipt.Outcome != identity.CommitOutcomeCommitted || replayed.Receipt.AuditEventID != inserted.Receipt.AuditEventID {
+		t.Fatal("exact organization replay must return the original audit receipt", err)
+	}
+	conflicting := importRequest(10, 1, organization.DirectoryOrganizationSourcePresent)
+	conflicting.Snapshot.ExternalID = "another-record"
+	for _, trial := range []struct {
+		name    string
+		request organizationpg.DirectoryOrganizationImportRequest
+	}{
+		{"stale snapshot", importRequest(9, 1, organization.DirectoryOrganizationSourcePresent)},
+		{"conflicting external key", conflicting},
+	} {
+		result, err := submit(trial.request)
+		var nativeConflict identity.ConflictError
+		if !(errors.Is(err, organization.ErrConflict) || errors.As(err, &nativeConflict)) || result.Receipt.Outcome == identity.CommitOutcomeCommitted {
+			t.Fatal(trial.name, "was not safely denied", err)
+		}
 	}
 	if result, err := submit(importRequest(11, 1, organization.DirectoryOrganizationSourceTombstone)); err == nil || result.Receipt.Outcome == identity.CommitOutcomeCommitted {
 		t.Fatal("source snapshot performed local archival", err)
