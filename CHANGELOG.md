@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add the canonical organization snapshot transition for directory imports.
+  Keep the exact organization ID and source version; reject remaps, stale
+  snapshots and resurrection of a terminal source mapping. This contract does
+  not grant local ownership or membership.
+
 - Consume authentication v3 proof and assurance contracts for owner transfer,
   lifecycle actions and active-organization sessions. Bearer credentials retain
   the stable v2 API; proof scope, freshness and durable effects are unchanged.
