@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
@@ -49,6 +50,10 @@ func (r *Repository) ObserveOrganizationSession(ctx context.Context, record sess
 	defer cancel()
 	view, err := r.Read(ctx, organization.Query{Operation: organization.Get, TenantID: s.TenantID, ActorID: s.UserID, OrganizationID: id})
 	if err != nil {
+		if errors.Is(err, organization.ErrForbidden) {
+			// A missing active membership or organization denies admission.
+			return sessionpg.OrganizationSessionAuthorityObservation{}, session.ErrUnauthenticated
+		}
 		return sessionpg.OrganizationSessionAuthorityObservation{}, err
 	}
 	scope, err := OrganizationAuthorityScope(s.TenantID, id, s.UserID)

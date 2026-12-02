@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Return an unauthenticated selected session after committed organization
+  membership removal. Cached admission still expires at its original cutoff.
+
 - Enable the opt-in PostgreSQL organization directory importer. Canonical
   creation uses the normal human-owner operation in the original command
   transaction. Source-only updates preserve the local version and authority,
