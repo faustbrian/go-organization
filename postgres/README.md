@@ -453,6 +453,43 @@ projection authority. Final `RequireDirectoryMembershipSourceOwner` admits only
 this Work's actual organization successor, preserving the original credential
 epoch and deadline. Do not substitute a guessed successor or renew admission.
 
+To recover the organization-version succession of managed User DELETE children
+after a partial Bulk commit or restart, first install
+`ManagedSCIMMembershipSuccessorMigrationSource` at its own unused permanent
+version after `DirectoryTeamRoleSuccessorMigrationSource`. Apply this forward
+constraint expansion before enabling the managed successor writer. It retains
+legacy nullable effects and all existing SSO operation profiles, takes a bounded
+exclusive metadata lock (`lock_timeout` 2s, `statement_timeout` 5s), and does not
+scan or backfill retained history. A lock timeout rolls back the expansion;
+retry it before enabling the writer. Disable the writer to roll back code;
+retain the schema and recorded evidence rather than dropping history.
+
+Inside the managed DELETE's original Work, call
+`RecordDirectoryMembershipSuccessor` after Apply, propagate failure, and retain
+the existing final-effect/source-owner fences. Recording requires the exact
+registered managed participant, command, source-bound effect and live Work.
+It stores the SCIM projection lifecycle separately from the original
+organization version transition in the existing command effect; contribution
+versions are not the SCIM lifecycle. Managed PATCH is not this profile.
+
+Authenticate each original committed DELETE receipt through kernel recovery,
+then construct `NewManagedSCIMDirectoryCommittedChild(source, receipt)`. The
+record is the literal SCIM ResourceID, not the SSO-derived source record ID.
+Pass the original owner observation, a current active owner observation, and
+the ordered managed DELETE children to
+`RecoverManagedSCIMDirectorySuccessorChain`. The single bounded read requires
+1..1000 exact retained effects with one tenant, organization, provider,
+connection, service actor and parent correlation. The first effect must start
+at the original organization version; every effect retains or advances it once,
+and the final effect must end at the current active owner/version. Different
+Users and ordinary Group work may interleave, but missing authority-changing
+effects or unrelated advances deny continuation. Returned evidence changes only
+the original Version: timestamps and credential version never renew. The
+consumer still owns the original admitted graph, prefix selection, authenticated
+receipt recovery and the next Work's exact authority fence. This proof reader
+does not write membership or grant fresh terminal-disclosure authority; authorize
+and compare current facts separately when disclosing a terminal result.
+
 Exact current-incarnation absence and a retained inactive contribution produce
 nonzero provisional effects but no membership mutation. They are checked under
 the retained organization locks and again before commit, so a matching grant

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Record exact managed SCIM User DELETE organization-version successors in the
+  original Work and recover a bounded, original-version-anchored child chain
+  after restart without renewing its deadline or credential epoch. A separate
+  forward constraint expansion preserves existing SSO effects and writers.
+
 - Return an unauthenticated selected session after committed organization
   membership removal. Cached admission still expires at its original cutoff.
 

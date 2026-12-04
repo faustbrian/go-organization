@@ -30,7 +30,10 @@ const recoverDirectoryMembershipSuccessorSQL = `SELECT e.directory_org_after::te
 // produced by this User child's original Work, including a contribution-only
 // change that leaves the organization version unchanged. Call once after Apply
 // in the same Work; propagate failure and retain all original final fences.
-// This opt-in operation requires DirectoryMembershipSuccessorMigrationSource.
+// Managed SCIM User DELETE uses its projection lifecycle, not its independent
+// membership contribution versions, and also requires
+// ManagedSCIMMembershipSuccessorMigrationSource. Other managed profiles deny.
+// SSO requires DirectoryMembershipSuccessorMigrationSource as before.
 // It creates no command outcome or independently committed receipt.
 func (r *Repository) RecordDirectoryMembershipSuccessor(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, command identity.Command, effect DirectoryMembershipEffect) error {
 	if r == nil || r.pool == nil || ctx == nil || effect.state == nil || effect.state.work != w || effect.state.command != command {
@@ -53,9 +56,17 @@ func (r *Repository) RecordDirectoryMembershipSuccessor(ctx context.Context, w k
 	feature, _ := command.Feature() // The exact binding and kind were checked above.
 	b := feature.Binding
 	digest := directoryMembershipSuccessorBinding(b)
+	before, after := update.BeforeVersion(), update.AfterVersion()
+	if managed := p.update.managedSCIM; managed != nil {
+		if managed.deactivation {
+			return identity.ForbiddenError{}
+		}
+		digest = managedSCIMDirectorySuccessorBinding(i.Source, b)
+		before, after = managed.projectionVersion, managed.projectionVersion+1
+	}
 	_, err := w.Exec(ctx, recordDirectoryMembershipSuccessorSQL,
 		string(b.CommandID), string(b.TenantID), string(i.Source.OrganizationID), string(b.UserID), string(b.ActorID), b.OperationID, digest[:],
-		strconv.FormatUint(update.BeforeVersion(), 10), strconv.FormatUint(update.AfterVersion(), 10),
+		strconv.FormatUint(before, 10), strconv.FormatUint(after, 10),
 		strconv.FormatUint(i.Organization.Version, 10), strconv.FormatUint(p.organizationVersion, 10), strconv.FormatUint(i.Organization.CredentialVersion, 10))
 	return storageError(ctx, err)
 }

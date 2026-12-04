@@ -28,6 +28,7 @@ type DirectorySourceCommittedChild struct {
 	binding       identity.CommandBinding
 	digest        [32]byte
 	before, after uint64
+	managedSCIM   bool
 }
 
 type directorySuccessorPartition struct {
@@ -137,6 +138,12 @@ func (r *Repository) ValidateDirectoryMembershipSuccessorChain(ctx context.Conte
 // same scoped actor and batch correlation must hold for every child. This
 // comparison neither issues new evidence nor extends the original deadline.
 func (r *Repository) ValidateDirectorySourceSuccessorChain(ctx context.Context, current organization.CredentialAuthorityObservation, children []DirectorySourceCommittedChild) error {
+	return r.validateDirectorySourceSuccessorChain(ctx, current, children, 0)
+}
+
+// A nonzero originalVersion anchors continuation to the admitted owner's
+// version. Zero retains the existing fresh-disclosure comparison contract.
+func (r *Repository) validateDirectorySourceSuccessorChain(ctx context.Context, current organization.CredentialAuthorityObservation, children []DirectorySourceCommittedChild, originalVersion uint64) error {
 	if r == nil || r.pool == nil || ctx == nil || len(children) == 0 || len(children) > 1000 {
 		return organization.ErrInvalidInput
 	}
@@ -212,6 +219,9 @@ func (r *Repository) ValidateDirectorySourceSuccessorChain(ctx context.Context, 
 		if !transition.seen || i > 0 && transition.before != transitions[i-1].after {
 			return organization.ErrForbidden
 		}
+	}
+	if originalVersion != 0 && transitions[0].before != originalVersion {
+		return organization.ErrForbidden
 	}
 	if transitions[len(transitions)-1].after != current.Version || current.Validate(query, time.Now().UTC()) != nil {
 		return organization.ErrForbidden
