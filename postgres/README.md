@@ -453,6 +453,21 @@ projection authority. Final `RequireDirectoryMembershipSourceOwner` admits only
 this Work's actual organization successor, preserving the original credential
 epoch and deadline. Do not substitute a guessed successor or renew admission.
 
+For standalone managed User Replace with an explicitly supplied `active=false`,
+use `NewManagedSCIMMembershipReplaceDeactivation(input, contributionActive,
+projectionVersion)` instead. Bind its distinct `Field` to the original native
+`identity.scim.user-replace` command, schema
+`identity.scim.user-replace.native-v1` version 1, required record and default
+subject/version policy, under `scim/postgres` contract `identity.scim` version 1.
+Its lifecycle must still advance the original projection version exactly once.
+The source owner validates explicit deactivation and updates its projection in
+that same Work; omitted `active` or reactivation must not infer a withdrawal or
+grant. Use the existing lock/apply/final fences above. Only the exact source is
+retired; other sources and local membership remain. Recover the original
+command receipt for repeat-effect-free retries. The existing PATCH constructor,
+`NewManagedSCIMMembershipDeactivation`, and DELETE commitments are unchanged.
+Neither deactivation profile can record a managed Bulk organization successor.
+
 To recover the organization-version succession of managed User DELETE children
 after a partial Bulk commit or restart, first install
 `ManagedSCIMMembershipSuccessorMigrationSource` at its own unused permanent

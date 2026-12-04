@@ -58,7 +58,7 @@ func (r *Repository) RecordDirectoryMembershipSuccessor(ctx context.Context, w k
 	digest := directoryMembershipSuccessorBinding(b)
 	before, after := update.BeforeVersion(), update.AfterVersion()
 	if managed := p.update.managedSCIM; managed != nil {
-		if managed.deactivation {
+		if managed.operation != managedSCIMMembershipDelete {
 			return identity.ForbiddenError{}
 		}
 		digest = managedSCIMDirectorySuccessorBinding(i.Source, b)

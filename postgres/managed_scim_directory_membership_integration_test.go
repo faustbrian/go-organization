@@ -116,6 +116,8 @@ func managedSCIMMembershipWork(t *testing.T, f *orgFixture, p *managedSCIMMember
 	correlation, event := "managed-scim-delete", "scim.user_deleted.v1"
 	if op.OperationID == "identity.scim.user-patch" {
 		correlation, event = "managed-scim-deactivation", "identity.scim.user_patched.v1"
+	} else if op.OperationID == "identity.scim.user-replace" {
+		correlation, event = "managed-scim-replace-deactivation", "identity.scim.user_replaced.v1"
 	}
 	binding := identity.CommandBinding{CommandID: commandID(t), TenantID: p.input.Source.TenantID, UserID: p.input.Source.UserID, ActorID: p.input.ActorID, ActorKind: authorization.SubjectServiceAccount, OperationID: op.OperationID, PolicyID: "directory", PolicyVersion: 1, SchemaID: op.SchemaID, SchemaVersion: 1, CorrelationID: correlation, RecordID: string(p.input.Source.ResourceID)}
 	field, err := p.update.Field()
@@ -127,7 +129,7 @@ func managedSCIMMembershipWork(t *testing.T, f *orgFixture, p *managedSCIMMember
 	}
 	fields := []identity.FeatureField{field}
 	var userUpdate *kernel.SCIMUserUpdatePlan
-	if op.OperationID == "identity.scim.user-patch" {
+	if op.OperationID == "identity.scim.user-patch" || op.OperationID == "identity.scim.user-replace" {
 		schema := identity.AttributeSchema{ID: "scim-test-fields", Version: 1, Fields: []identity.FieldPolicy{{Name: "display", Kind: identity.AttributeString, Cardinality: identity.CardinalityScalar, Normalization: identity.NormalizeNone, InputPermission: identity.FieldWrite, OutputPermission: identity.FieldRead, WriteAuthorization: identity.FieldWriteSystem, Sensitivity: identity.SensitivityPersonal, MigrationVersion: 1}}}
 		prepared, err := kernel.SCIMUserUpdateFields(kernel.SCIMUserUpdateIntent{Binding: binding, SchemaID: schema.ID, SchemaVersion: schema.Version, ExpectedVersion: 1}, schema)
 		if err != nil {
@@ -158,6 +160,142 @@ func managedSCIMMembershipWork(t *testing.T, f *orgFixture, p *managedSCIMMember
 		t.Fatal(err)
 	}
 	return coordinator, p.command, plan
+}
+
+func TestManagedSCIMMembershipReplaceDeactivationOriginalWork(t *testing.T) {
+	replace := identity.FeatureOperation{Owner: "scim", OperationID: "identity.scim.user-replace", SchemaID: "identity.scim.user-replace.native-v1", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
+	owner := kernel.ContributorDescriptor{Owner: "scim/postgres", ContractID: "identity.scim", Version: 1}
+	for _, scenario := range []string{"last-source", "other-source", "local", "final-denial", "outbox-failure"} {
+		t.Run(scenario, func(t *testing.T) {
+			const tenant = "org-test-basic"
+			f := newOrgFixture(t, organizationpg.CredentialAuthorityMigrationSource{Version: 305}, organizationpg.DirectoryMembershipMigrationSource{Version: 306})
+			f.create(t, tenant)
+			f.add(t, tenant, "member", organization.RoleMember, 1)
+			store, err := organizationpg.NewRepository(f.pool, organizationpg.Config{MaximumDuration: time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := organizationpg.DirectoryMembershipSource{TenantID: tenant, OrganizationID: metadataOrganization, UserID: "member", ProviderID: "provider-one", ConnectionID: "connection-one", ResourceID: "resource-one"}
+			if scenario != "local" {
+				if _, err := f.pool.Raw().Exec(f.ctx, `INSERT INTO organization.directory_membership_grants(tenant_id,organization_id,user_id,member_version,provider_id,connection_id,resource_id,version,active) VALUES($1,$2,'member',1,'provider-one','connection-one','resource-one',7,true)`, tenant, metadataOrganization); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "other-source" {
+				if _, err := f.pool.Raw().Exec(f.ctx, `INSERT INTO organization.directory_membership_grants(tenant_id,organization_id,user_id,member_version,provider_id,connection_id,resource_id,version,active) VALUES($1,$2,'member',1,'other-provider','other-connection','other-resource',4,true)`, tenant, metadataOrganization); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := store.ObserveManagedSCIMDirectoryMembership(f.ctx, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			org, err := store.ObserveCredentialAuthority(f.ctx, organization.CredentialAuthorityQuery{TenantID: tenant, OrganizationID: metadataOrganization})
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := organizationpg.DirectoryMembershipInput{Source: source, ActorID: "directory-service", Organization: org, MemberVersion: before.Member.Version, MemberAuthorizationVersion: before.Member.AuthorizationVersion, ExpectedVersion: before.ContributionVersion, Action: organizationpg.DirectoryMembershipWithdraw}
+			update, err := organizationpg.NewManagedSCIMMembershipReplaceDeactivation(input, before.ContributionActive, 31)
+			if err != nil {
+				t.Fatal(err)
+			}
+			field, err := update.Field()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, constructor := range []func(organizationpg.DirectoryMembershipInput, bool, uint64) (organizationpg.DirectoryMembershipUpdate, error){organizationpg.NewManagedSCIMMembershipWithdrawal, organizationpg.NewManagedSCIMMembershipDeactivation} {
+				previous, err := constructor(input, before.ContributionActive, 31)
+				if err != nil {
+					t.Fatal(err)
+				}
+				previousField, err := previous.Field()
+				if err != nil || reflect.DeepEqual(field, previousField) {
+					t.Fatal("Replace deactivation must retain a distinct command commitment", err)
+				}
+			}
+			p := &managedSCIMMembershipOwner{repository: store, input: input, update: update, projectionVersion: 31, operation: &replace, descriptor: &owner, denyFinal: scenario == "final-denial"}
+			coordinator, command, plan := managedSCIMMembershipWork(t, f, p)
+			if scenario == "outbox-failure" {
+				if _, err := f.pool.Raw().Exec(f.ctx, `CREATE FUNCTION organization.reject_replace_lifecycle() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'controlled Replace rollback'; END $$; CREATE TRIGGER reject_replace_lifecycle BEFORE INSERT ON public.identity_outbox_bindings FOR EACH ROW EXECUTE FUNCTION organization.reject_replace_lifecycle()`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := executeDirectoryTeamNative(f.ctx, coordinator, command, plan)
+			rollback := scenario == "final-denial" || scenario == "outbox-failure"
+			if rollback {
+				if err == nil || got.Outcome != identity.CommitOutcomeNotCommitted {
+					t.Fatal("failed Replace retained a committed result", got.Outcome, err)
+				}
+			} else {
+				if err != nil || got.Outcome != identity.CommitOutcomeCommitted || got.Feature == nil || got.Feature.Operation != replace || got.Feature.BeforeVersion != 31 || got.Feature.AfterVersion != 32 {
+					t.Fatal("Replace deactivation did not commit its original projection lifecycle", got.Outcome, err)
+				}
+				wantOrganizationVersion := org.Version
+				if scenario == "last-source" {
+					wantOrganizationVersion++
+				}
+				if version, ok := p.effect.ManagedSCIMOrganizationVersion(); !ok || version != wantOrganizationVersion {
+					t.Fatal("Replace effect lost the exact provisional organization version", version, ok)
+				}
+				replay, err := executeDirectoryTeamNative(f.ctx, coordinator, command, plan)
+				if err != nil || !reflect.DeepEqual(got, replay) || p.applyCalls != 1 {
+					t.Fatal("Replace replay repeated the original membership effect", err, p.applyCalls)
+				}
+			}
+			after, err := store.ObserveManagedSCIMDirectoryMembership(f.ctx, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "last-source" {
+				if after.Member.Active || after.Member.Version != before.Member.Version+1 || after.Member.AuthorizationVersion != before.Member.AuthorizationVersion+1 {
+					t.Fatal("Replace did not remove the last exact directory membership source")
+				}
+			} else if after.Member != before.Member {
+				t.Fatal("Replace changed local, other-source or rolled-back membership", scenario)
+			}
+			if scenario == "local" {
+				if after != before {
+					t.Fatal("Replace adopted or changed local membership")
+				}
+			} else {
+				var active bool
+				var version string
+				if err := f.pool.Raw().QueryRow(f.ctx, `SELECT active,version::text FROM organization.directory_membership_grants WHERE tenant_id=$1 AND organization_id=$2 AND user_id='member' AND member_version=1 AND provider_id='provider-one' AND connection_id='connection-one' AND resource_id='resource-one'`, tenant, metadataOrganization).Scan(&active, &version); err != nil {
+					t.Fatal(err)
+				}
+				wantVersion := "8"
+				if rollback {
+					wantVersion = "7"
+				}
+				if active != rollback || version != wantVersion {
+					t.Fatal("Replace did not atomically retire or roll back its exact source", active, version)
+				}
+			}
+			if scenario == "other-source" {
+				other := source
+				other.ProviderID, other.ConnectionID, other.ResourceID = "other-provider", "other-connection", "other-resource"
+				retained, err := store.ObserveManagedSCIMDirectoryMembership(f.ctx, other)
+				if err != nil || !retained.ContributionActive || retained.ContributionVersion != 4 || retained.Member != before.Member {
+					t.Fatal("Replace changed another directory source", err)
+				}
+			}
+			current, err := store.ObserveCredentialAuthority(f.ctx, organization.CredentialAuthorityQuery{TenantID: tenant, OrganizationID: metadataOrganization})
+			wantVersion := org.Version
+			if scenario == "last-source" {
+				wantVersion++
+			}
+			if err != nil || current.Version != wantVersion || current.CredentialVersion != org.CredentialVersion {
+				t.Fatal("Replace changed or failed to roll back organization authority", err)
+			}
+			if rollback {
+				var audits, outboxes int
+				feature, _ := command.Feature()
+				if err := f.pool.Raw().QueryRow(f.ctx, `SELECT (SELECT count(*) FROM audit.records a JOIN audit.identity_command_bindings b ON b.event_id=a.record_id WHERE b.command_id=$1 AND a.outcome=1),(SELECT count(*) FROM public.identity_outbox_bindings WHERE command_id=$1)`, string(feature.Binding.CommandID)).Scan(&audits, &outboxes); err != nil || audits != 0 || outboxes != 0 {
+					t.Fatal("failed Replace retained successful audit or lifecycle effects", err, audits, outboxes)
+				}
+			}
+		})
+	}
 }
 
 func TestManagedSCIMMembershipWithdrawalOriginalWork(t *testing.T) {

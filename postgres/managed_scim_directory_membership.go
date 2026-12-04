@@ -16,8 +16,16 @@ import (
 type managedSCIMMembershipWithdrawal struct {
 	contributionActive bool
 	projectionVersion  uint64
-	deactivation       bool
+	operation          managedSCIMMembershipOperation
 }
+
+type managedSCIMMembershipOperation uint8
+
+const (
+	managedSCIMMembershipDelete managedSCIMMembershipOperation = iota
+	managedSCIMMembershipPatchDeactivation
+	managedSCIMMembershipReplaceDeactivation
+)
 
 // ManagedSCIMOrganizationVersion returns the exact provisional organization
 // version written or retained by this managed SCIM effect. Zero and legacy SSO
@@ -44,7 +52,7 @@ func (e DirectoryMembershipEffect) ManagedSCIMOrganizationVersion() (uint64, boo
 // nothing. The source owner must fence directory authority before the canonical
 // organization lock, then its connection, mapping and original User projection.
 func NewManagedSCIMMembershipWithdrawal(i DirectoryMembershipInput, contributionActive bool, expectedProjectionVersion uint64) (DirectoryMembershipUpdate, error) {
-	return newManagedSCIMMembershipWithdrawal(i, contributionActive, expectedProjectionVersion, false)
+	return newManagedSCIMMembershipWithdrawal(i, contributionActive, expectedProjectionVersion, managedSCIMMembershipDelete)
 }
 
 // NewManagedSCIMMembershipDeactivation freezes the same exact-current-source
@@ -54,10 +62,21 @@ func NewManagedSCIMMembershipWithdrawal(i DirectoryMembershipInput, contribution
 // successor. The caller owns validating and applying the inactive projection
 // in that same Work. Construction neither establishes authority nor writes.
 func NewManagedSCIMMembershipDeactivation(i DirectoryMembershipInput, contributionActive bool, expectedProjectionVersion uint64) (DirectoryMembershipUpdate, error) {
-	return newManagedSCIMMembershipWithdrawal(i, contributionActive, expectedProjectionVersion, true)
+	return newManagedSCIMMembershipWithdrawal(i, contributionActive, expectedProjectionVersion, managedSCIMMembershipPatchDeactivation)
 }
 
-func newManagedSCIMMembershipWithdrawal(i DirectoryMembershipInput, contributionActive bool, expectedProjectionVersion uint64, deactivation bool) (DirectoryMembershipUpdate, error) {
+// NewManagedSCIMMembershipReplaceDeactivation freezes the exact-current-source
+// withdrawal for an advancing managed User Replace with explicit active=false.
+// Its commitment is distinct from PATCH and DELETE. The caller must validate
+// explicit deactivation and apply the inactive projection in the original native
+// Replace Work; omitted active and reactivation do not authorize this effect.
+// The same source, actor, subject and exact projection-successor fences apply.
+// Construction neither establishes authority nor writes.
+func NewManagedSCIMMembershipReplaceDeactivation(i DirectoryMembershipInput, contributionActive bool, expectedProjectionVersion uint64) (DirectoryMembershipUpdate, error) {
+	return newManagedSCIMMembershipWithdrawal(i, contributionActive, expectedProjectionVersion, managedSCIMMembershipReplaceDeactivation)
+}
+
+func newManagedSCIMMembershipWithdrawal(i DirectoryMembershipInput, contributionActive bool, expectedProjectionVersion uint64, operation managedSCIMMembershipOperation) (DirectoryMembershipUpdate, error) {
 	if !i.Source.validate() || !scope(string(i.ActorID)) || i.Action != DirectoryMembershipWithdraw || i.User != (identity.User{}) ||
 		i.Organization.Validate(i.Source.organizationQuery(), time.Now().UTC()) != nil ||
 		(i.MemberVersion == 0) != (i.MemberAuthorizationVersion == 0) ||
@@ -75,22 +94,31 @@ func newManagedSCIMMembershipWithdrawal(i DirectoryMembershipInput, contribution
 		return DirectoryMembershipUpdate{}, organization.ErrInvalidInput
 	}
 	domain := "organization.directory-membership.managed-scim-withdrawal.v1"
-	if deactivation {
+	switch operation {
+	case managedSCIMMembershipPatchDeactivation:
 		domain = "organization.directory-membership.managed-scim-deactivation.v1"
+	case managedSCIMMembershipReplaceDeactivation:
+		domain = "organization.directory-membership.managed-scim-replace-deactivation.v1"
 	}
 	return DirectoryMembershipUpdate{state: &directoryMembershipUpdateState{
 		input: i, recordID: string(i.Source.ResourceID),
 		digest:      directoryMembershipDigest(domain, wire),
-		managedSCIM: &managedSCIMMembershipWithdrawal{contributionActive: contributionActive, projectionVersion: expectedProjectionVersion, deactivation: deactivation},
+		managedSCIM: &managedSCIMMembershipWithdrawal{contributionActive: contributionActive, projectionVersion: expectedProjectionVersion, operation: operation},
 	}}, nil
 }
 
 func (m managedSCIMMembershipWithdrawal) registration() kernel.FeatureRegistration {
 	op := identity.FeatureOperation{Owner: "scim", OperationID: "identity.scim.user-delete", SchemaID: "identity.scim.user-delete.managed-v1", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired, SubjectRequirement: identity.FeatureSubjectUser, VersionPolicy: identity.FeatureVersionSequential}
 	descriptor := kernel.ContributorDescriptor{Owner: "scim/postgres", ContractID: "identity.scim.managed", Version: 1}
-	if m.deactivation {
+	switch m.operation {
+	case managedSCIMMembershipPatchDeactivation:
 		op.OperationID, op.SchemaID = "identity.scim.user-patch", "identity.scim.user-patch.native-v1"
 		op.SubjectRequirement, op.VersionPolicy = 0, identity.FeatureVersionSequentialOrUnchanged
+		descriptor.ContractID = "identity.scim"
+	case managedSCIMMembershipReplaceDeactivation:
+		// Match the native Replace registration owned by identity/postgres's
+		// SCIMUserUpdateFields, including its default subject/version policy.
+		op = identity.FeatureOperation{Owner: "scim", OperationID: "identity.scim.user-replace", SchemaID: "identity.scim.user-replace.native-v1", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
 		descriptor.ContractID = "identity.scim"
 	}
 	return kernel.FeatureRegistration{Contributor: descriptor, Operation: op}

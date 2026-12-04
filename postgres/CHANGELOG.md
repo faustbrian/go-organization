@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add a distinct original-Work membership withdrawal for standalone managed
+  SCIM User Replace with explicit deactivation. Preserve local and other-source
+  membership, original receipt replay and atomic rollback. PATCH and DELETE
+  commitments and the DELETE-only Bulk successor profile remain unchanged.
+
 - Record exact managed SCIM User DELETE organization-version successors in the
   original Work and recover a bounded, original-version-anchored child chain
   after restart without renewing its deadline or credential epoch. A separate
