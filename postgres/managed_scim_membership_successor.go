@@ -32,6 +32,19 @@ func NewManagedSCIMDirectoryCommittedReplaceChild(source DirectoryMembershipSour
 	return newManagedSCIMDirectoryCommittedChild(source, receipt, managedSCIMMembershipReplaceDeactivation)
 }
 
+// NewManagedSCIMDirectoryCommittedPatchChild freezes the exact source and
+// advancing projection receipt of a managed User PATCH child. An unchanged
+// PATCH cannot supply a withdrawal successor. The caller authenticates the
+// original kernel receipt; recovery additionally requires the matching retained
+// source-bound withdrawal effect from that child's original Work.
+func NewManagedSCIMDirectoryCommittedPatchChild(source DirectoryMembershipSource, receipt identity.CommandResult) (DirectorySourceCommittedChild, error) {
+	if receipt.Feature == nil || receipt.Feature.BeforeVersion == 0 || receipt.Feature.BeforeVersion == math.MaxUint64 ||
+		receipt.Feature.AfterVersion != receipt.Feature.BeforeVersion+1 {
+		return DirectorySourceCommittedChild{}, organization.ErrForbidden
+	}
+	return newManagedSCIMDirectoryCommittedChild(source, receipt, managedSCIMMembershipPatchDeactivation)
+}
+
 func newManagedSCIMDirectoryCommittedChild(source DirectoryMembershipSource, receipt identity.CommandResult, profile managedSCIMMembershipOperation) (DirectorySourceCommittedChild, error) {
 	binding := receipt.Binding
 	operation := (managedSCIMMembershipWithdrawal{operation: profile}).registration().Operation
@@ -49,11 +62,11 @@ func newManagedSCIMDirectoryCommittedChild(source DirectoryMembershipSource, rec
 }
 
 // RecoverManagedSCIMDirectorySuccessorChain recovers continuation of the
-// original admission from 1..1000 exact authenticated managed User DELETE or
-// Replace-deactivation children. Their retained effects form a chain anchored
-// at original.Version and ending at the current active owner/version. Different
-// Users and ordinary Group work may interleave, but an unproved organization
-// advance cannot be skipped. All children must share one source partition,
+// original admission from 1..1000 exact authenticated managed User DELETE,
+// Replace-deactivation or PATCH-deactivation children. Their retained effects
+// form a chain anchored at original.Version and ending at the current active
+// owner/version. Different Users and ordinary Group work may interleave, but an
+// unproved organization advance cannot be skipped. All children must share one source partition,
 // service actor and parent correlation, with the original credential version.
 //
 // Only Version changes in the returned original observation. Neither a fresh

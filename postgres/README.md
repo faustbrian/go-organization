@@ -485,7 +485,8 @@ the existing final-effect/source-owner fences. Recording requires the exact
 registered managed participant, command, source-bound effect and live Work.
 It stores the SCIM projection lifecycle separately from the original
 organization version transition in the existing command effect; contribution
-versions are not the SCIM lifecycle. Managed PATCH is not this profile.
+versions are not the SCIM lifecycle. PATCH deactivation uses the optional
+expansion described below, not the DELETE-only constructor.
 
 Authenticate each original committed DELETE receipt through kernel recovery,
 then construct `NewManagedSCIMDirectoryCommittedChild(source, receipt)`. The
@@ -513,8 +514,29 @@ leaves the widened check in place if the writer is disabled. A Replace child
 records only its actual original withdrawal effect, with its advancing SCIM
 projection version. After kernel recovery, use
 `NewManagedSCIMDirectoryCommittedReplaceChild(source, receipt)` in the same
-ordered chain. The existing constructor accepts only DELETE; PATCH is not
-eligible. No change advances the original admission deadline.
+ordered chain. The existing constructor accepts only DELETE. No change advances
+the original admission deadline.
+
+For effect-bearing managed User PATCH deactivation children, install
+`ManagedSCIMMembershipPatchSuccessorMigrationSource` at an unused permanent
+version after the DELETE and Replace successor expansions, before enabling the
+PATCH writer. This optional forward expansion uses the same bounded metadata
+lock, does not scan or backfill history, and preserves all existing records and
+writer profiles. Disable recording to roll back code; retain the expansion and
+recorded effects. No default migration or standalone behavior changes.
+
+Use the existing `NewManagedSCIMMembershipDeactivation` update and its exact
+registered native PATCH operation in the child's original Work. After applying
+the withdrawal, call `RecordDirectoryMembershipSuccessor`, propagate failure,
+and retain all final fences. After authenticating that committed kernel receipt,
+construct `NewManagedSCIMDirectoryCommittedPatchChild(source, receipt)` and use
+the same ordered recovery chain. This constructor accepts only an advancing
+native PATCH receipt; recovery additionally requires its exact retained
+source-bound withdrawal effect. Ordinary PATCH work without that effect and
+unchanged PATCH cannot supply a successor. The DELETE and Replace constructors
+remain operation-specific. Original credentials, timestamps and deadlines never
+renew, including when another active source preserves the membership and
+organization version.
 
 Exact current-incarnation absence and a retained inactive contribution produce
 nonzero provisional effects but no membership mutation. They are checked under

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Record and recover the exact committed organization successor of an advancing
+  managed SCIM User PATCH deactivation. Install the optional forward constraint
+  expansion after DELETE and Replace before enabling recording; unchanged and
+  ordinary PATCH receipts without withdrawal effects cannot resume authority.
+  Existing operation profiles, history, credentials and deadlines are preserved.
+
 - Record and recover the exact committed organization successor of a managed
   SCIM User Replace withdrawal. Install an optional forward constraint
   expansion before enabling the writer; existing DELETE and SSO effects and
