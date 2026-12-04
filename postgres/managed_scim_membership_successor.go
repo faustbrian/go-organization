@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/binary"
+	"math"
 	"time"
 
 	"github.com/faustbrian/go-authorization/v3"
@@ -16,8 +17,24 @@ import (
 // managed-v1 operation and service actor. Construction grants no authority:
 // the caller must first authenticate the original receipt through the kernel.
 func NewManagedSCIMDirectoryCommittedChild(source DirectoryMembershipSource, receipt identity.CommandResult) (DirectorySourceCommittedChild, error) {
+	return newManagedSCIMDirectoryCommittedChild(source, receipt, managedSCIMMembershipDelete)
+}
+
+// NewManagedSCIMDirectoryCommittedReplaceChild freezes the exact source and
+// advancing projection receipt of a managed User Replace child. The caller
+// authenticates the original kernel receipt; only a retained source-bound
+// withdrawal effect can prove an organization successor during recovery.
+func NewManagedSCIMDirectoryCommittedReplaceChild(source DirectoryMembershipSource, receipt identity.CommandResult) (DirectorySourceCommittedChild, error) {
+	if receipt.Feature == nil || receipt.Feature.BeforeVersion == 0 || receipt.Feature.BeforeVersion == math.MaxUint64 ||
+		receipt.Feature.AfterVersion != receipt.Feature.BeforeVersion+1 {
+		return DirectorySourceCommittedChild{}, organization.ErrForbidden
+	}
+	return newManagedSCIMDirectoryCommittedChild(source, receipt, managedSCIMMembershipReplaceDeactivation)
+}
+
+func newManagedSCIMDirectoryCommittedChild(source DirectoryMembershipSource, receipt identity.CommandResult, profile managedSCIMMembershipOperation) (DirectorySourceCommittedChild, error) {
 	binding := receipt.Binding
-	operation := (managedSCIMMembershipWithdrawal{}).registration().Operation
+	operation := (managedSCIMMembershipWithdrawal{operation: profile}).registration().Operation
 	if !source.validate() || binding.TenantID != source.TenantID || binding.UserID != source.UserID ||
 		binding.RecordID != string(source.ResourceID) || binding.ActorKind != authorization.SubjectServiceAccount ||
 		receipt.Outcome != identity.CommitOutcomeCommitted || receipt.Feature == nil ||
@@ -32,8 +49,8 @@ func NewManagedSCIMDirectoryCommittedChild(source DirectoryMembershipSource, rec
 }
 
 // RecoverManagedSCIMDirectorySuccessorChain recovers continuation of the
-// original admission from 1..1000 exact authenticated managed User DELETE
-// children. Their retained effects must form a same-or-one-step chain anchored
+// original admission from 1..1000 exact authenticated managed User DELETE or
+// Replace-deactivation children. Their retained effects form a chain anchored
 // at original.Version and ending at the current active owner/version. Different
 // Users and ordinary Group work may interleave, but an unproved organization
 // advance cannot be skipped. All children must share one source partition,

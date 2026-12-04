@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Record and recover the exact committed organization successor of a managed
+  SCIM User Replace withdrawal. Install an optional forward constraint
+  expansion before enabling the writer; existing DELETE and SSO effects and
+  their recovery remain unchanged.
+
 - Add a distinct original-Work membership withdrawal for standalone managed
   SCIM User Replace with explicit deactivation. Preserve local and other-source
   membership, original receipt replay and atomic rollback. PATCH and DELETE

@@ -30,9 +30,10 @@ const recoverDirectoryMembershipSuccessorSQL = `SELECT e.directory_org_after::te
 // produced by this User child's original Work, including a contribution-only
 // change that leaves the organization version unchanged. Call once after Apply
 // in the same Work; propagate failure and retain all original final fences.
-// Managed SCIM User DELETE uses its projection lifecycle, not its independent
-// membership contribution versions, and also requires
-// ManagedSCIMMembershipSuccessorMigrationSource. Other managed profiles deny.
+// Managed SCIM uses its projection lifecycle, not its independent membership
+// contribution versions. User DELETE requires ManagedSCIMMembershipSuccessorMigrationSource;
+// Replace deactivation also requires ManagedSCIMMembershipReplaceSuccessorMigrationSource.
+// Managed PATCH is not eligible.
 // SSO requires DirectoryMembershipSuccessorMigrationSource as before.
 // It creates no command outcome or independently committed receipt.
 func (r *Repository) RecordDirectoryMembershipSuccessor(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, command identity.Command, effect DirectoryMembershipEffect) error {
@@ -58,7 +59,7 @@ func (r *Repository) RecordDirectoryMembershipSuccessor(ctx context.Context, w k
 	digest := directoryMembershipSuccessorBinding(b)
 	before, after := update.BeforeVersion(), update.AfterVersion()
 	if managed := p.update.managedSCIM; managed != nil {
-		if managed.operation != managedSCIMMembershipDelete {
+		if managed.operation != managedSCIMMembershipDelete && managed.operation != managedSCIMMembershipReplaceDeactivation {
 			return identity.ForbiddenError{}
 		}
 		digest = managedSCIMDirectorySuccessorBinding(i.Source, b)

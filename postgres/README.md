@@ -466,7 +466,7 @@ grant. Use the existing lock/apply/final fences above. Only the exact source is
 retired; other sources and local membership remain. Recover the original
 command receipt for repeat-effect-free retries. The existing PATCH constructor,
 `NewManagedSCIMMembershipDeactivation`, and DELETE commitments are unchanged.
-Neither deactivation profile can record a managed Bulk organization successor.
+Standalone Replace does not record a managed Bulk organization successor.
 
 To recover the organization-version succession of managed User DELETE children
 after a partial Bulk commit or restart, first install
@@ -504,6 +504,17 @@ consumer still owns the original admitted graph, prefix selection, authenticated
 receipt recovery and the next Work's exact authority fence. This proof reader
 does not write membership or grant fresh terminal-disclosure authority; authorize
 and compare current facts separately when disclosing a terminal result.
+
+For effect-bearing managed User Replace children, install
+`ManagedSCIMMembershipReplaceSuccessorMigrationSource` after the managed DELETE
+successor history and before enabling the Replace writer. This optional forward
+expansion preserves existing rows, uses the same bounded metadata lock, and
+leaves the widened check in place if the writer is disabled. A Replace child
+records only its actual original withdrawal effect, with its advancing SCIM
+projection version. After kernel recovery, use
+`NewManagedSCIMDirectoryCommittedReplaceChild(source, receipt)` in the same
+ordered chain. The existing constructor accepts only DELETE; PATCH is not
+eligible. No change advances the original admission deadline.
 
 Exact current-incarnation absence and a retained inactive contribution produce
 nonzero provisional effects but no membership mutation. They are checked under

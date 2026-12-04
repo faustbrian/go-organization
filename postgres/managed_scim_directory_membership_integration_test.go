@@ -32,6 +32,7 @@ type managedSCIMMembershipOwner struct {
 	projectionVersion uint64
 	denyFinal         bool
 	grantBeforeFinal  bool
+	recordSuccessor   bool
 	applyCalls        int
 }
 
@@ -65,6 +66,11 @@ func (p *managedSCIMMembershipOwner) ApplyFeature(ctx context.Context, w kernel.
 	p.effect, err = p.repository.ApplyDirectoryMembershipUpdate(ctx, w, p, c, p.update, locked)
 	if err != nil {
 		return identity.FeatureReceipt{}, err
+	}
+	if p.recordSuccessor {
+		if err := p.repository.RecordDirectoryMembershipSuccessor(ctx, w, p, c, p.effect); err != nil {
+			return identity.FeatureReceipt{}, err
+		}
 	}
 	if p.grantBeforeFinal {
 		s := p.input.Source
