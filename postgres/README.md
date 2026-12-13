@@ -1,5 +1,34 @@
 # go-organization/postgres
 
+## Retained team attribution for a live directory source
+
+`Repository.ObserveDirectoryTeamInventory` is a trusted internal owner read,
+not an HTTP endpoint or caller admission. Supply the exact tenant, organization,
+provider, nonempty connection, expected source generation and mapping version.
+The primary statement requires an active organization and exact active provider
+source without deletion provenance. The connection is only a scope selector:
+SSO callers must independently admit and fence their live source and connection.
+Install the existing directory-team grant, directory-team role, provider-role
+source and provider-source deletion migrations before selecting this read.
+
+Select a limit from 1 through 128. `Complete` is true only when every retained
+parent fits; over-budget observations have `Complete == false` and nil `Entries`,
+never a partial prefix. An admitted empty scope is complete. Parents are ordered
+by group, team and user using the existing source-prefix primary key, including
+inactive and old member-incarnation rows. `Active`, `Version` and `MemberVersion`
+are raw retained facts, not permission or effective membership. Each admitted
+parent optionally carries its exact retained role resource, role ID and original
+grant, binding, provider, mapping and connection versions; these are not replaced
+with current native or provider values. Zero `RetainedGrantVersion` means the
+parent has no retained role record.
+
+The single bounded primary snapshot is uncached and keeps no locks. Missing,
+foreign, stale or inactive sources return no observation and `ErrForbidden`;
+invalid input returns `ErrInvalidInput`. Implicit formatting redacts identifiers
+and JSON serialization is rejected. This observation writes nothing and supplies
+no checkpoint, reconciliation decision, absence-based deprovisioning, permission
+or finalization authority. Later protected operations recheck their own fences.
+
 ## Enterprise first-login membership
 
 `NewProviderJITMembership` binds the original organization observation and

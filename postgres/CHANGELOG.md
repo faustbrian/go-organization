@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Observe a bounded, complete retained team-parent inventory for an exact live
+  directory source and selected connection in one primary snapshot. Preserve
+  inactive and stale-incarnation parents and optional exact historical role
+  attribution; deny stale sources and expose no prefix on overflow. This read
+  neither admits callers nor authorizes reconciliation or deprovisioning.
+
 - Record and recover the exact committed organization successor of an advancing
   managed SCIM User PATCH deactivation. Install the optional forward constraint
   expansion after DELETE and Replace before enabling recording; unchanged and
