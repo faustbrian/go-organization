@@ -51,7 +51,7 @@ API for mutations.
 
 `NewMFAPasswordReader(pool, MFAPasswordReaderConfig{Core: coreConfig,
 Session: passwordSessionConfig, Authorization: policy})` returns a separate
-read-only owner exposing only `Get` and `ListMembers`. The session profile must
+read-only owner exposing `Get`, `ListMembers` and `ListOrganizations`. The session profile must
 be `password`, credential kind `CredentialPassword`, owner `identity/password`,
 and the existing deployment, policy namespace and audience. This composes
 `session/postgres.NewSelectedSessionService` with only `MFAPassword` selected;
@@ -77,6 +77,12 @@ Organization-bound and passkey sessions remain unselected. The pool and borrowed
 clock/policy dependencies must outlive concurrent calls; no resources or
 goroutines are owned. Existing bearer Service, mutations and active selection
 are unchanged, and no new schema or migration is needed.
+
+For the current actor's organization list, supply
+`organization.MFAPasswordListOrganizationsRequest` with the original cookie,
+exact tenant, correlation ID and a limit of 1–200. Pass a returned cursor
+unchanged. The cursor carries no authority: each page rechecks the current
+actor, factor, membership and operation policy. No target user can be supplied.
 
 ## Optional last authenticated member-write provenance
 

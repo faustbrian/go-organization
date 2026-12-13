@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Consume the native completed password/MFA self-list in the standalone
+  PostgreSQL module. Use its bounded existing organization list and cursor.
+
 - Compose organization reads with only the native ordinary social OAuth
   session admission profile selected. No OAuth protocol dependency, new
   schema, alternate transport or mutation is added.
