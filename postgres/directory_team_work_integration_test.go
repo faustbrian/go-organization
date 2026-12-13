@@ -27,6 +27,8 @@ type directoryTeamWorkOwner struct {
 	role                                      *organizationpg.DirectoryTeamRoleUpdate
 	roleLock                                  organizationpg.DirectoryTeamRoleLock
 	roleSource                                organizationpg.DirectoryTeamRoleSource
+	memberSource                              *organizationpg.DirectoryTeamMemberSource
+	memberFieldMode, corruptMemberAfterApply  string
 	roleOrganization                          organization.CredentialAuthorityObservation
 	recordRoleSuccessor                       bool
 	reconstruct, corruptAfterApply, denyFinal bool
@@ -77,6 +79,23 @@ func (p *directoryTeamWorkOwner) ApplyFeature(ctx context.Context, w kernel.Work
 	}
 	if p.corruptAfterApply {
 		if _, err := w.Exec(ctx, `UPDATE organization.directory_team_grants SET active=false WHERE tenant_id='org-test-basic' AND group_id='group-a'`); err != nil {
+			return identity.FeatureReceipt{}, err
+		}
+	}
+	if p.corruptMemberAfterApply != "" {
+		// Values are a finite test-owned selection, never caller SQL.
+		statement := map[string]string{
+			"resource":   `member_resource_id='changed-resource'`,
+			"grant":      `grant_version=grant_version+1`,
+			"member":     `organization_member_version=organization_member_version+1`,
+			"provider":   `provider_version=provider_version+1`,
+			"mapping":    `mapping_version=mapping_version+1`,
+			"connection": `connection_version=connection_version+1`,
+		}[p.corruptMemberAfterApply]
+		if statement == "" {
+			return identity.FeatureReceipt{}, identity.ForbiddenError{}
+		}
+		if _, err := w.Exec(ctx, `UPDATE organization.directory_team_member_sources SET `+statement); err != nil {
 			return identity.FeatureReceipt{}, err
 		}
 	}
@@ -153,6 +172,9 @@ func directoryTeamNativeCommand(t *testing.T, c *kernel.Coordinator, registry *k
 	t.Helper()
 	var err error
 	owner.update, err = organizationpg.NewDirectoryTeamGrantUpdate(i)
+	if owner.memberSource != nil {
+		owner.update, err = organizationpg.NewDirectoryTeamGrantUpdateWithMemberSource(i, *owner.memberSource)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,6 +184,16 @@ func directoryTeamNativeCommand(t *testing.T, c *kernel.Coordinator, registry *k
 		t.Fatal(err)
 	}
 	fields := []identity.FeatureField{field}
+	if owner.memberSource != nil && owner.memberFieldMode != "omit" {
+		member, err := owner.update.MemberSourceField()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if owner.memberFieldMode == "wrong" {
+			member.Value.Bytes[0] ^= 0xff
+		}
+		fields = append(fields, member)
+	}
 	owner.role = nil
 	if len(roles) == 1 {
 		update, err := organizationpg.NewDirectoryTeamRoleUpdate(owner.update, roles[0].source, roles[0].bindingVersion)

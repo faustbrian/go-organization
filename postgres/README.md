@@ -1,5 +1,53 @@
 # go-organization/postgres
 
+## Optional last authenticated member-write provenance
+
+For **new** direct or mixed Group child commands, use
+`NewDirectoryTeamGrantUpdateWithMemberSource(input, source)` instead of the
+legacy grant constructor. `DirectoryTeamMemberSource` freezes the exact scope,
+nonempty SCIM member resource ID, provider source incarnation (`ProviderVersion`),
+mapping version and connection version. Include both `update.Field()` and
+`update.MemberSourceField()` in the original command before reservation. The
+existing grant field bytes, parent record ID and lifecycle are unchanged; the
+second field couples the complete evidence to that exact input and mutation.
+Never add it to an already settled command or reconstruct legacy provenance.
+
+The source owner must compare `MatchesMemberSource(source, active)` with the
+actual direct edge it authenticated, bind its own original source and edge
+fields, and fence that same provider, mapping, connection and member resource
+in Apply and final commit. This constructor does not authenticate the detached
+claim. Use existing `ApplyDirectoryTeamGrantUpdate` and
+`RequireDirectoryTeamGrantUpdate`; mixed role updates use the existing role
+Apply/Require methods with the same attributed grant. A mixed role source must
+match the complete member source. Missing, changed or unexpected member fields,
+or changed provisional provenance, deny the original Work and roll it back.
+
+Install the opt-in `DirectoryTeamMemberMigrationSource` at an unused later
+version after `DirectoryTeamGrantMigrationSource`, **before** enabling the new
+constructor or `ObserveDirectoryTeamMemberInventory`. It creates an empty side
+table and its primary key; the parent foreign key takes a metadata lock bounded
+by a two-second lock timeout. It scans, rewrites and backfills no existing data.
+The migration has no destructive Down. Reverting callers retains the table and
+existing evidence; old constructors, writers and inventory do not access it and
+work without it. No grant, role or local membership semantics change.
+
+`ObserveDirectoryTeamMemberInventory` preserves the old bounded snapshot and
+`Complete` semantics. Each entry contains unchanged `Parent` facts and a separate
+optional `Source`. `Source` is zero unless its stored parent and organization-
+member versions exactly equal `Parent.Version` and `Parent.MemberVersion`.
+Legacy parents remain unattributed. An older or role-only writer that advances
+the parent invalidates previous attribution without knowing about the optional
+table. A genuine no-write preserves the same last writer; existing same-state
+grant commands advance their parent and therefore invalidate older evidence.
+Withdrawals can retain their own last authenticated absent-edge evidence.
+
+This is only the **last authenticated member-edge write at one retained parent
+version**. Multiple source members can map to that same parent; a later writer
+replaces the earlier evidence. It proves neither a unique source member nor
+effective access and cannot authorize broad removal or sibling uniqueness.
+Current User mappings, role records and links are never used to guess missing
+history. Implicit formatting is redacted and JSON serialization is rejected.
+
 ## Retained team attribution for a live directory source
 
 `Repository.ObserveDirectoryTeamInventory` is a trusted internal owner read,

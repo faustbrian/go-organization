@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Opt new original directory-team commands into exact last authenticated
+  member-write provenance without changing existing grant identity, field bytes,
+  role semantics or legacy replay. An optional forward empty-table migration
+  precedes enablement. Separate bounded inventory exposes evidence only at its
+  exact parent/member versions; old or role-only advancing writes invalidate it.
+  This evidence is not unique-origin, effective-grant or removal authority.
+
 - Observe a bounded, complete retained team-parent inventory for an exact live
   directory source and selected connection in one primary snapshot. Preserve
   inactive and stale-incarnation parents and optional exact historical role

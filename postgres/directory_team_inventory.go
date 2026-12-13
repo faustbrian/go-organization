@@ -89,20 +89,36 @@ const maximumDirectoryTeamInventory = 128
 // removal or finalize anything. Do not expose it directly as a transport route;
 // later protected operations must recheck their current authoritative fences.
 func (r *Repository) ObserveDirectoryTeamInventory(ctx context.Context, s DirectoryTeamInventoryScope, limit uint16) (DirectoryTeamInventory, error) {
-	var zero DirectoryTeamInventory
+	observed, err := r.observeDirectoryTeamInventory(ctx, s, limit, false)
+	if err != nil || !observed.Complete {
+		return DirectoryTeamInventory{}, err
+	}
+	result := DirectoryTeamInventory{Complete: true}
+	for _, entry := range observed.Entries {
+		result.Entries = append(result.Entries, entry.Parent)
+	}
+	return result, nil
+}
+
+func (r *Repository) observeDirectoryTeamInventory(ctx context.Context, s DirectoryTeamInventoryScope, limit uint16, members bool) (DirectoryTeamMemberInventory, error) {
+	var zero DirectoryTeamMemberInventory
 	if r == nil || r.pool == nil || ctx == nil || !s.valid() || limit < 1 || limit > maximumDirectoryTeamInventory {
 		return zero, organization.ErrInvalidInput
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.maximum)
 	defer cancel()
-	rows, err := r.pool.Raw().Query(ctx, directoryTeamInventorySQL,
+	query := directoryTeamInventorySQL
+	if members {
+		query = directoryTeamMemberInventorySQL
+	}
+	rows, err := r.pool.Raw().Query(ctx, query,
 		string(s.TenantID), string(s.OrganizationID), string(s.ProviderID), string(s.ConnectionID),
 		strconv.FormatUint(s.SourceGeneration, 10), strconv.FormatUint(s.MappingVersion, 10), int(limit))
 	if err != nil {
 		return zero, storageError(ctx, err)
 	}
 	defer rows.Close()
-	result := DirectoryTeamInventory{Complete: true}
+	result := DirectoryTeamMemberInventory{Complete: true}
 	observed := false
 	for rows.Next() {
 		observed = true
@@ -110,8 +126,14 @@ func (r *Repository) ObserveDirectoryTeamInventory(ctx context.Context, s Direct
 		var group, team, user, parentVersion, memberVersion string
 		var resource, role, grantVersion, bindingVersion, providerVersion, mappingVersion, connectionVersion string
 		var entry DirectoryTeamInventoryEntry
-		if err := rows.Scan(&source, &overBudget, &hasParent, &group, &team, &user, &entry.Active, &parentVersion, &memberVersion,
-			&hasRetained, &resource, &role, &grantVersion, &bindingVersion, &providerVersion, &mappingVersion, &connectionVersion); err != nil {
+		var hasMember bool
+		var memberResource, memberProvider, memberMapping, memberConnection string
+		destinations := []any{&source, &overBudget, &hasParent, &group, &team, &user, &entry.Active, &parentVersion, &memberVersion,
+			&hasRetained, &resource, &role, &grantVersion, &bindingVersion, &providerVersion, &mappingVersion, &connectionVersion}
+		if members {
+			destinations = append(destinations, &hasMember, &memberResource, &memberProvider, &memberMapping, &memberConnection)
+		}
+		if err := rows.Scan(destinations...); err != nil {
 			return zero, storageError(ctx, err)
 		}
 		if !source {
@@ -156,7 +178,26 @@ func (r *Repository) ObserveDirectoryTeamInventory(ctx context.Context, s Direct
 				}
 			}
 		}
-		result.Entries = append(result.Entries, entry)
+		memberEntry := DirectoryTeamMemberInventoryEntry{Parent: entry}
+		if hasMember {
+			memberEntry.Source = DirectoryTeamMemberSource{Scope: entry.Scope, MemberResourceID: organization.ID(memberResource)}
+			for _, version := range []struct {
+				raw    string
+				target *uint64
+			}{
+				{memberProvider, &memberEntry.Source.ProviderVersion}, {memberMapping, &memberEntry.Source.MappingVersion},
+				{memberConnection, &memberEntry.Source.ConnectionVersion},
+			} {
+				*version.target, err = positive(version.raw)
+				if err != nil {
+					return zero, err
+				}
+			}
+			if !memberEntry.Source.valid() {
+				return zero, organization.ErrUnavailable
+			}
+		}
+		result.Entries = append(result.Entries, memberEntry)
 	}
 	if err := rows.Err(); err != nil {
 		return zero, storageError(ctx, err)
@@ -181,12 +222,11 @@ const directoryTeamInventorySQL = `WITH source AS MATERIALIZED (
  AND s.provider_id=$3 AND s.active AND s.generation=$5::numeric AND s.mapping_version=$6::numeric
  AND s.deletion_cascade_id IS NULL
 ), parents AS MATERIALIZED (
- SELECT g.* FROM source s
- CROSS JOIN LATERAL (
-  SELECT * FROM organization.directory_team_grants
-  WHERE tenant_id=s.tenant_id AND organization_id=s.organization_id AND provider_id=s.provider_id AND connection_id=$4
-  ORDER BY group_id,team_id,user_id LIMIT ($7::integer+1)
- ) g
+ SELECT g.* FROM organization.directory_team_grants g
+ WHERE EXISTS(SELECT 1 FROM source)
+ AND g.tenant_id=$1::identity.directory_id AND g.organization_id=$2::identity.directory_id
+ AND g.provider_id=$3::identity.directory_id AND g.connection_id=$4::identity.directory_id
+ ORDER BY g.group_id,g.team_id,g.user_id LIMIT ($7::integer+1)
 ), admitted AS MATERIALIZED (
  SELECT * FROM parents WHERE (SELECT count(*) FROM parents)<=$7::integer
 )

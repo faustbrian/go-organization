@@ -75,6 +75,7 @@ type directoryTeamGrantState struct {
 	input    DirectoryTeamGrantInput
 	recordID string
 	digest   [32]byte
+	member   *directoryTeamMemberState
 }
 
 // NewDirectoryTeamGrantUpdate bounds input before hashing and snapshots one
@@ -176,7 +177,7 @@ func requireDirectoryTeamGrantBinding(w kernel.Work, owner kernel.FeatureExecuti
 	if matches != 1 {
 		return identity.ForbiddenError{}
 	}
-	return nil
+	return requireDirectoryTeamMemberBinding(command, update)
 }
 
 // ApplyDirectoryTeamGrantUpdate changes only the exact source row in the SSO
@@ -221,6 +222,9 @@ WHERE tenant_id=$1 AND organization_id=$2 AND provider_id=$3 AND connection_id=$
 	if affected != 1 {
 		return identity.ConflictError{}
 	}
+	if err := persistDirectoryTeamMember(ctx, w, update); err != nil {
+		return err
+	}
 	return r.RequireDirectoryTeamGrantUpdate(ctx, w, owner, command, update)
 }
 
@@ -259,7 +263,7 @@ WHERE tenant_id=$1 AND organization_id=$2 AND provider_id=$3 AND connection_id=$
 	if version != strconv.FormatUint(update.AfterVersion(), 10) || member != strconv.FormatUint(i.MemberVersion, 10) || active != i.Active {
 		return identity.ForbiddenError{}
 	}
-	return nil
+	return requireDirectoryTeamMemberRow(ctx, w, update)
 }
 
 func (r *Repository) requireDirectoryTeamGrantTarget(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, i DirectoryTeamGrantInput) error {

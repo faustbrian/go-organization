@@ -38,6 +38,12 @@ func NewDirectoryTeamRoleUpdate(grant DirectoryTeamGrantUpdate, source Directory
 		source.ConnectionVersion == 0 || grant.state.input.Active && bindingVersion == 0 {
 		return DirectoryTeamRoleUpdate{}, organization.ErrInvalidInput
 	}
+	if member := grant.state.member; member != nil && member.source != (DirectoryTeamMemberSource{
+		Scope: source.Scope, MemberResourceID: source.MemberResourceID, ProviderVersion: source.ProviderVersion,
+		MappingVersion: source.MappingVersion, ConnectionVersion: source.ConnectionVersion,
+	}) {
+		return DirectoryTeamRoleUpdate{}, organization.ErrInvalidInput
+	}
 	wire, err := json.Marshal(struct {
 		Grant          DirectoryTeamGrantInput
 		Source         DirectoryTeamRoleSource
