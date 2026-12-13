@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Compose the read-only password/MFA organization reader through the existing
+  selected session owner and current primary membership repository. No new
+  persistence, migration, single-factor fallback or mutation surface is added.
+
 - Opt new original directory-team commands into exact last authenticated
   member-write provenance without changing existing grant identity, field bytes,
   role semantics or legacy replay. An optional forward empty-table migration

@@ -1,5 +1,36 @@
 # go-organization/postgres
 
+## Opt-in completed password/MFA reads
+
+`NewMFAPasswordReader(pool, MFAPasswordReaderConfig{Core: coreConfig,
+Session: passwordSessionConfig, Authorization: policy})` returns a separate
+read-only owner exposing only `Get` and `ListMembers`. The session profile must
+be `password`, credential kind `CredentialPassword`, owner `identity/password`,
+and the existing deployment, policy namespace and audience. This composes
+`session/postgres.NewSelectedSessionService` with only `MFAPassword` selected;
+there is no fallback to ordinary password authority.
+
+After installing the existing selected identity, password, MFA, session,
+authorization and organization histories, supply an
+`organization.MFAPasswordReadRequest` with the exact tenant, explicit organization,
+correlation ID and native `session.CredentialCookie`. Construct the credential
+with `session.NewCredential(session.CredentialCookie, token)` from the actual
+completed-MFA cookie token; never relabel a bearer as a cookie or a cookie as a
+bearer. Transport parsing and rejection of mixed sources remain the caller's
+existing transport boundary. This module adds no HTTP handler.
+
+`Get` requires zero limit/cursor; `ListMembers` accepts 1..100 and the existing
+exclusive user cursor. Each call validates the complete original session and
+current factor, reads current actor membership, and applies the exact existing
+operation policy with the organization's current policy version. The original
+exclusive session observation deadline is rechecked after policy before release.
+Missing, inactive, wrong-scope or stale authority denies with no view; dependency
+failures stay redacted. Reads do not establish fresh MFA for a protected mutation.
+Organization-bound and passkey sessions remain unselected. The pool and borrowed
+clock/policy dependencies must outlive concurrent calls; no resources or
+goroutines are owned. Existing bearer Service, mutations and active selection
+are unchanged, and no new schema or migration is needed.
+
 ## Optional last authenticated member-write provenance
 
 For **new** direct or mixed Group child commands, use
