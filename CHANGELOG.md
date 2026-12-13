@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Add opt-in organization Get and ListMembers for current ordinary social
+  OAuth cookies. Keep exact provider credential and known-empty factor
+  authority, current membership, scoped policy and original validity.
+
+- Add a separate opt-in passkey-only cookie reader for organization Get and
+  ListMembers. Preserve the native RP/mapping and known-empty factor fences,
+  current membership/policy and original observation deadline. Password/MFA,
+  legacy bearer reads, mutation and active selection remain unchanged.
+
 - Add a separate opt-in completed password/MFA cookie reader for organization
   Get and ListMembers. Preserve exact native session/factor authority, current
   membership, operation policy and the original exclusive observation deadline.
