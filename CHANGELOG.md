@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add a separate opt-in completed password/MFA cookie reader for organization
+  Get and ListMembers. Preserve exact native session/factor authority, current
+  membership, operation policy and the original exclusive observation deadline.
+  Legacy bearer reads, mutations and active selection remain unchanged.
+
 - Add the canonical organization snapshot transition for directory imports.
   Keep the exact organization ID and source version; reject remaps, stale
   snapshots and resurrection of a terminal source mapping. This contract does

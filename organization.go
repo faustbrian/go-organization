@@ -662,7 +662,7 @@ func (s *Service) read(ctx context.Context, r ReadRequest, op Operation) (out Vi
 			out, err = View{}, ErrUnavailable
 		}
 	}()
-	if s == nil || ctx == nil || !safeID(string(r.OrganizationID)) || !safeID(r.CorrelationID) || op == ListMembers && (r.Limit < 1 || r.Limit > 100 || r.Cursor != "" && !safeID(string(r.Cursor))) || op == Get && (r.Limit != 0 || r.Cursor != "") {
+	if s == nil || ctx == nil || !validReadRequest(r, op) {
 		return out, ErrInvalidInput
 	}
 	bounded, cancel := context.WithTimeout(ctx, s.config.MaximumDuration)
@@ -674,6 +674,18 @@ func (s *Service) read(ctx context.Context, r ReadRequest, op Operation) (out Vi
 	if err != nil {
 		return out, err
 	}
+	return s.readAuthenticated(bounded, r, op, observed, actor)
+}
+
+func validReadRequest(r ReadRequest, op Operation) bool {
+	return safeID(string(r.OrganizationID)) && safeID(r.CorrelationID) &&
+		(op == Get && r.Limit == 0 && r.Cursor == "" ||
+			op == ListMembers && r.Limit >= 1 && r.Limit <= 100 && (r.Cursor == "" || safeID(string(r.Cursor))))
+}
+
+// Authentication profiles share the current membership, policy, output and
+// original observation deadline checks without rewriting session authority.
+func (s *Service) readAuthenticated(bounded context.Context, r ReadRequest, op Operation, observed session.GetResult, actor identity.UserID) (out View, err error) {
 	out, err = s.repository.Read(bounded, Query{Operation: op, TenantID: r.Authentication.TenantID, OrganizationID: r.OrganizationID, ActorID: actor, Cursor: r.Cursor, Limit: r.Limit})
 	if err != nil {
 		return View{}, publicError(bounded, err)
