@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Let a current completed password/MFA cookie list the authenticated user's
+  organizations with the existing bounded cursor and policy filtering.
+  Recheck the same session and factor before returning a page.
+
 - Add opt-in organization Get and ListMembers for current ordinary social
   OAuth cookies. Keep exact provider credential and known-empty factor
   authority, current membership, scoped policy and original validity.

@@ -24,8 +24,8 @@ type MFAPasswordReadRequest struct {
 	Limit          uint32
 }
 
-// MFAPasswordReader exposes only Get and ListMembers through a separately
-// selected native password/MFA session owner. Collaborators are borrowed,
+// MFAPasswordReader exposes Get, ListMembers and current-self ListOrganizations
+// through a separately selected native password/MFA session owner. Collaborators are borrowed,
 // concurrency-safe and must outlive calls; there are no owned goroutines or
 // caches. NewService and all mutation/active-selection profiles are unchanged.
 type MFAPasswordReader struct{ core *Service }
@@ -75,25 +75,42 @@ func (s *MFAPasswordReader) read(ctx context.Context, r MFAPasswordReadRequest, 
 	if s.core.config.ValidateCanonicalID(bounded, r.OrganizationID) != nil {
 		return View{}, ErrInvalidInput
 	}
-	observed, err := s.core.sessions.Get(bounded, session.GetRequest{TenantID: r.TenantID, Credential: r.Credential})
+	observed, actor, err := s.authenticate(bounded, r.TenantID, r.Credential)
 	if err != nil {
-		return View{}, publicError(bounded, err)
+		return View{}, err
+	}
+	return s.core.readAuthenticated(bounded, request, op, observed, actor)
+}
+
+func (s *MFAPasswordReader) authenticate(ctx context.Context, tenant identity.TenantID, credential session.Credential) (session.GetResult, identity.UserID, error) {
+	if !safeID(string(tenant)) {
+		return session.GetResult{}, "", ErrInvalidInput
+	}
+	if err := ctx.Err(); err != nil {
+		return session.GetResult{}, "", err
+	}
+	if credential.Kind() != session.CredentialCookie {
+		return session.GetResult{}, "", ErrForbidden
+	}
+	observed, err := s.core.sessions.Get(ctx, session.GetRequest{TenantID: tenant, Credential: credential})
+	if err != nil {
+		return session.GetResult{}, "", publicError(ctx, err)
 	}
 	if observed.ValidateAt(s.core.config.Clock.Now()) != nil {
-		return View{}, ErrForbidden
+		return session.GetResult{}, "", ErrForbidden
 	}
 	spec, err := observed.Session.Bindings()
-	if err != nil || spec.TenantID != r.TenantID || spec.Authentication.Kind != session.AuthenticationVerified || spec.Authentication.Proof.Method != "password" {
-		return View{}, ErrForbidden
+	if err != nil || spec.TenantID != tenant || spec.Authentication.Kind != session.AuthenticationVerified || spec.Authentication.Proof.Method != "password" {
+		return session.GetResult{}, "", ErrForbidden
 	}
 	vector, err := spec.Authority.Bindings()
 	if err != nil || !vector.Factor.Present || vector.Organization.Present || vector.Passkey.Present {
-		return View{}, ErrForbidden
+		return session.GetResult{}, "", ErrForbidden
 	}
 	if _, err := observed.Session.MFAAuthentication().Bindings(); err != nil {
-		return View{}, ErrForbidden
+		return session.GetResult{}, "", ErrForbidden
 	}
-	return s.core.readAuthenticated(bounded, request, op, observed, spec.UserID)
+	return observed, spec.UserID, nil
 }
 
 func (MFAPasswordReadRequest) Format(s fmt.State, _ rune) {

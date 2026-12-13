@@ -10,6 +10,7 @@ import (
 
 	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
+	"github.com/faustbrian/go-identity/session"
 )
 
 // ListOrganizations is the current authenticated subject's organization read.
@@ -77,6 +78,14 @@ type OrganizationListReader interface {
 // rechecked after callbacks. Scan work is bounded by MaximumPerUser, never by an
 // unbounded search for a full output page. No mutation or selection is performed.
 func (s *Service) ListOrganizations(ctx context.Context, r ListOrganizationsRequest) (out ListOrganizationsResult, err error) {
+	return s.listOrganizations(ctx, r, func(ctx context.Context) (session.GetResult, identity.UserID, error) {
+		return s.authenticate(ctx, r.Authentication)
+	})
+}
+
+// Authentication profiles share listing and final admission, but each must
+// revalidate its own exact credential instead of converting it to a bearer.
+func (s *Service) listOrganizations(ctx context.Context, r ListOrganizationsRequest, authenticate func(context.Context) (session.GetResult, identity.UserID, error)) (out ListOrganizationsResult, err error) {
 	defer func() {
 		if recover() != nil {
 			out, err = ListOrganizationsResult{}, ErrUnavailable
@@ -94,7 +103,7 @@ func (s *Service) ListOrganizations(ctx context.Context, r ListOrganizationsRequ
 	if after != "" && s.config.ValidateCanonicalID(bounded, after) != nil {
 		return out, ErrInvalidInput
 	}
-	observed, actor, err := s.authenticate(bounded, r.Authentication)
+	observed, actor, err := authenticate(bounded)
 	if err != nil {
 		return out, err
 	}
@@ -148,7 +157,7 @@ func (s *Service) ListOrganizations(ctx context.Context, r ListOrganizationsRequ
 			return out, ErrForbidden
 		}
 	}
-	if _, current, e := s.authenticate(bounded, r.Authentication); e != nil || current != actor {
+	if _, current, e := authenticate(bounded); e != nil || current != actor {
 		if e != nil {
 			return out, e
 		}
