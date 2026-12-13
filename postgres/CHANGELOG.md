@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Compose organization reads with only the native ordinary social OAuth
+  session admission profile selected. No OAuth protocol dependency, new
+  schema, alternate transport or mutation is added.
+
+- Compose passkey-only organization Get and ListMembers with the existing
+  native passkey session service and borrowed passkey owner authority. Current
+  RP, credential mapping and known-empty factor checks remain native-owned;
+  there is no new persistence, migration, fallback or mutation surface.
+
 - Compose the read-only password/MFA organization reader through the existing
   selected session owner and current primary membership repository. No new
   persistence, migration, single-factor fallback or mutation surface is added.

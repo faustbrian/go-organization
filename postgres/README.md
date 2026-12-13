@@ -1,5 +1,52 @@
 # go-organization/postgres
 
+## Opt-in passkey-only reads
+
+`NewPasskeyReader(pool, PasskeyReaderConfig{Core: coreConfig,
+Session: passkeySessionConfig, Authorization: policy})` returns a separate
+read-only owner exposing only `Get` and `ListMembers`. `Session` is the existing
+`session/postgres.PasskeySessionServiceConfig`; set its trusted deployment,
+policy namespace, audience and RP namespace, and supply the passkey adapter's
+`NewSessionAuthority` for the same primary database and selected RP. The native
+session owner validates the actual passkey credential mapping and original
+passkey and known-empty factor generations. A present factor binding is the
+known-empty fence, not MFA completion; it must not be stripped or fabricated.
+
+Install the existing selected identity, authorization, MFA, passkey, session
+and organization histories before enabling this profile. Supply an
+`organization.PasskeyReadRequest` with the exact tenant, explicit organization,
+correlation ID and actual `session.CredentialCookie`. Construct the credential
+with `session.NewCredential(session.CredentialCookie, token)` from the issued
+passkey-only cookie; never relabel transport. Existing transport code remains
+responsible for source parsing and mixed-source rejection. No HTTP is added.
+
+`Get` requires zero limit/cursor; `ListMembers` accepts 1..100 and the existing
+exclusive user cursor. Reads require current native session authority, current
+actor membership and exact operation policy at the organization's current
+policy version, and recheck the original exclusive session deadline before
+releasing a view. Password, completed-MFA passkey, organization-bound and bearer
+profiles are rejected without fallback. Unavailable authority fails closed;
+no read proves fresh authentication for mutation. The borrowed pool, authority,
+clock and policy must outlive concurrent calls; no resources or goroutines are
+owned. Existing password/MFA, legacy Service, mutations and active selection are
+unchanged. No new schema or migration is needed.
+
+## Opt-in ordinary social OAuth reads
+
+`NewOAuthReader` uses the caller's existing native session repository,
+validation settings and `oauth` / provider / `identity/oauth` admission
+profile. The selected owner checks the linked provider credential and the
+known-empty current factor fence; no OAuth login, exchange or refresh runs.
+Install the selected identity, authorization, MFA, OAuth session and
+organization histories before use.
+
+Call Get or ListMembers with an `organization.OAuthReadRequest` carrying the
+original cookie credential, exact tenant and explicit organization. The
+reader uses current membership and per-operation authorization and does not
+extend session evidence. It does not accept a bearer, password, completed
+MFA, enterprise SSO or organization-bound session. Use the existing members
+API for mutations.
+
 ## Opt-in completed password/MFA reads
 
 `NewMFAPasswordReader(pool, MFAPasswordReaderConfig{Core: coreConfig,
