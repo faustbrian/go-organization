@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Let the selected social OAuth cookie reader list the user's organizations.
+  Recheck the same session, linked credential and policy before returning a page.
+
 - Let the selected passkey cookie reader list the user's organizations.
   Recheck the exact original session and authority before returning a page.
 

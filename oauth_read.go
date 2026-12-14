@@ -24,9 +24,10 @@ type OAuthReadRequest struct {
 	Limit          uint32
 }
 
-// OAuthReader exposes only Get and ListMembers through a separately selected
-// native social OAuth session owner. Collaborators must support concurrent reads
-// and outlive calls. It owns no resources, goroutines, cache or issuance engine.
+// OAuthReader exposes Get, ListMembers and current-self ListOrganizations
+// through a separately selected native social OAuth session owner. Collaborators
+// must support concurrent reads and outlive calls. It owns no resources,
+// goroutines, cache or issuance engine.
 type OAuthReader struct{ core *Service }
 
 // NewOAuthReader validates immutable read composition without IO. Sessions must
@@ -75,32 +76,49 @@ func (s *OAuthReader) read(ctx context.Context, r OAuthReadRequest, op Operation
 	if s.core.config.ValidateCanonicalID(bounded, r.OrganizationID) != nil {
 		return View{}, ErrInvalidInput
 	}
-	observed, err := s.core.sessions.Get(bounded, session.GetRequest{TenantID: r.TenantID, Credential: r.Credential})
+	observed, actor, err := s.authenticate(bounded, r.TenantID, r.Credential)
 	if err != nil {
-		return View{}, publicError(bounded, err)
+		return View{}, err
+	}
+	return s.core.readAuthenticated(bounded, request, op, observed, actor)
+}
+
+func (s *OAuthReader) authenticate(ctx context.Context, tenant identity.TenantID, credential session.Credential) (session.GetResult, identity.UserID, error) {
+	if !safeID(string(tenant)) {
+		return session.GetResult{}, "", ErrInvalidInput
+	}
+	if err := ctx.Err(); err != nil {
+		return session.GetResult{}, "", err
+	}
+	if credential.Kind() != session.CredentialCookie {
+		return session.GetResult{}, "", ErrForbidden
+	}
+	observed, err := s.core.sessions.Get(ctx, session.GetRequest{TenantID: tenant, Credential: credential})
+	if err != nil {
+		return session.GetResult{}, "", publicError(ctx, err)
 	}
 	if observed.ValidateAt(s.core.config.Clock.Now()) != nil {
-		return View{}, ErrForbidden
+		return session.GetResult{}, "", ErrForbidden
 	}
 	spec, err := observed.Session.Bindings()
-	if err != nil || spec.TenantID != r.TenantID || spec.Authentication.Kind != session.AuthenticationVerified {
-		return View{}, ErrForbidden
+	if err != nil || spec.TenantID != tenant || spec.Authentication.Kind != session.AuthenticationVerified {
+		return session.GetResult{}, "", ErrForbidden
 	}
 	proof := spec.Authentication.Proof
 	if proof.Method != "oauth" || proof.Assurance != authentication.AssuranceSingleFactor || proof.Purpose != "session-issue" {
-		return View{}, ErrForbidden
+		return session.GetResult{}, "", ErrForbidden
 	}
 	vector, err := spec.Authority.Bindings()
 	// session/postgres's native OAuth owner checks the linked provider credential
 	// and zero active factors against this original present factor fence. Removing
 	// that dimension would lose the issuer's factor-enrollment revocation boundary.
 	if err != nil || !vector.Factor.Present || vector.Organization.Present || vector.Passkey.Present || observed.Session.MFAAuthentication() != (session.MFAAuthentication{}) {
-		return View{}, ErrForbidden
+		return session.GetResult{}, "", ErrForbidden
 	}
 	if _, continued := observed.Session.CredentialContinuation(); continued {
-		return View{}, ErrForbidden
+		return session.GetResult{}, "", ErrForbidden
 	}
-	return s.core.readAuthenticated(bounded, request, op, observed, spec.UserID)
+	return observed, spec.UserID, nil
 }
 
 func (OAuthReadRequest) Format(s fmt.State, _ rune) {
