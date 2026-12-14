@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Let the selected passkey cookie reader list the user's organizations.
+  Recheck the exact original session and authority before returning a page.
+
 - Let a current completed password/MFA cookie list the authenticated user's
   organizations with the existing bounded cursor and policy filtering.
   Recheck the same session and factor before returning a page.

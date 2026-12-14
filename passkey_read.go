@@ -24,9 +24,10 @@ type PasskeyReadRequest struct {
 	Limit          uint32
 }
 
-// PasskeyReader exposes only Get and ListMembers through a separately selected
-// native passkey-only session owner. Collaborators must support concurrent reads
-// and outlive calls. It owns no resources, goroutines, cache or issuance engine.
+// PasskeyReader exposes Get, ListMembers and current-self ListOrganizations
+// through a separately selected native passkey-only session owner. Collaborators
+// must support concurrent reads and outlive calls. It owns no resources,
+// goroutines, cache or issuance engine.
 type PasskeyReader struct{ core *Service }
 
 // NewPasskeyReader validates immutable read composition without IO. Sessions
@@ -75,28 +76,45 @@ func (s *PasskeyReader) read(ctx context.Context, r PasskeyReadRequest, op Opera
 	if s.core.config.ValidateCanonicalID(bounded, r.OrganizationID) != nil {
 		return View{}, ErrInvalidInput
 	}
-	observed, err := s.core.sessions.Get(bounded, session.GetRequest{TenantID: r.TenantID, Credential: r.Credential})
+	observed, actor, err := s.authenticate(bounded, r.TenantID, r.Credential)
 	if err != nil {
-		return View{}, publicError(bounded, err)
+		return View{}, err
+	}
+	return s.core.readAuthenticated(bounded, request, op, observed, actor)
+}
+
+func (s *PasskeyReader) authenticate(ctx context.Context, tenant identity.TenantID, credential session.Credential) (session.GetResult, identity.UserID, error) {
+	if !safeID(string(tenant)) {
+		return session.GetResult{}, "", ErrInvalidInput
+	}
+	if err := ctx.Err(); err != nil {
+		return session.GetResult{}, "", err
+	}
+	if credential.Kind() != session.CredentialCookie {
+		return session.GetResult{}, "", ErrForbidden
+	}
+	observed, err := s.core.sessions.Get(ctx, session.GetRequest{TenantID: tenant, Credential: credential})
+	if err != nil {
+		return session.GetResult{}, "", publicError(ctx, err)
 	}
 	if observed.ValidateAt(s.core.config.Clock.Now()) != nil {
-		return View{}, ErrForbidden
+		return session.GetResult{}, "", ErrForbidden
 	}
 	spec, err := observed.Session.Bindings()
-	if err != nil || spec.TenantID != r.TenantID || spec.Authentication.Kind != session.AuthenticationVerified || spec.Authentication.Proof.Method != "passkey" || spec.Authentication.Proof.Assurance != authentication.AssurancePhishingResistant || spec.Authentication.Proof.Purpose != "session-issue" {
-		return View{}, ErrForbidden
+	if err != nil || spec.TenantID != tenant || spec.Authentication.Kind != session.AuthenticationVerified || spec.Authentication.Proof.Method != "passkey" || spec.Authentication.Proof.Assurance != authentication.AssurancePhishingResistant || spec.Authentication.Proof.Purpose != "session-issue" {
+		return session.GetResult{}, "", ErrForbidden
 	}
 	vector, err := spec.Authority.Bindings()
 	// session/postgres.NewPasskeySessionService retains a present Factor binding
 	// as the original known-empty fence; its native passkey owner verifies zero
 	// active factors. Absence or stripping that dimension would lose revocation.
 	if err != nil || !vector.Passkey.Present || !vector.Factor.Present || vector.Organization.Present || observed.Session.MFAAuthentication() != (session.MFAAuthentication{}) {
-		return View{}, ErrForbidden
+		return session.GetResult{}, "", ErrForbidden
 	}
 	if _, continued := observed.Session.CredentialContinuation(); continued {
-		return View{}, ErrForbidden
+		return session.GetResult{}, "", ErrForbidden
 	}
-	return s.core.readAuthenticated(bounded, request, op, observed, spec.UserID)
+	return observed, spec.UserID, nil
 }
 
 func (PasskeyReadRequest) Format(s fmt.State, _ rune) {
