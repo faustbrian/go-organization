@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Let the selected completed password/MFA cookie recipient list their own
+  invitations before joining an organization. Preserve the existing
+  recipient policy and the original session observation deadline.
+
 - Let the selected completed password/MFA cookie reader list the user's own
   teams through the existing bounded membership query and operation policy.
   Recheck the same cookie and factor without renewing original freshness.

@@ -6,6 +6,7 @@ import (
 
 	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
+	"github.com/faustbrian/go-identity/session"
 )
 
 // InvitationListMine is the authenticated recipient's safe invitation listing,
@@ -78,6 +79,14 @@ type InvitationListMineReader interface {
 // Both decisions precede live session and exact recipient/page revalidation;
 // withdrawal, outage, cancellation or original freshness expiry releases no page.
 func (s *InvitationService) ListMine(ctx context.Context, r InvitationListMineRequest) (out InvitationListMineResult, err error) {
+	return s.listMine(ctx, r, func(ctx context.Context) (session.GetResult, identity.UserID, error) {
+		return s.base.authenticate(ctx, r.Authentication)
+	})
+}
+
+// Authentication profiles share recipient/cursor policy and original freshness,
+// but must revalidate their exact original credential without projecting bearer.
+func (s *InvitationService) listMine(ctx context.Context, r InvitationListMineRequest, authenticate func(context.Context) (session.GetResult, identity.UserID, error)) (out InvitationListMineResult, err error) {
 	defer func() {
 		if recover() != nil {
 			out, err = InvitationListMineResult{}, ErrUnavailable
@@ -95,7 +104,7 @@ func (s *InvitationService) ListMine(ctx context.Context, r InvitationListMineRe
 	if after != "" && s.base.config.ValidateCanonicalID(bounded, after) != nil {
 		return out, ErrInvalidInput
 	}
-	observed, actor, err := s.base.authenticate(bounded, r.Authentication)
+	observed, actor, err := authenticate(bounded)
 	if err != nil {
 		return out, err
 	}
@@ -134,7 +143,7 @@ func (s *InvitationService) ListMine(ctx context.Context, r InvitationListMineRe
 			return out, ErrForbidden
 		}
 	}
-	if _, current, e := s.base.authenticate(bounded, r.Authentication); e != nil || current != actor {
+	if _, current, e := authenticate(bounded); e != nil || current != actor {
 		if e != nil {
 			return out, e
 		}
