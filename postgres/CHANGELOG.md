@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Opt in to the native completed-MFA invitation reader using the existing
+  invitation primary and exact session profile. Recipients can list their
+  own pending invitations before becoming members.
+
 - Pin current-self organization listing for the existing native passkey
   and social OAuth cookie readers.
 
