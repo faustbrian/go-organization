@@ -24,10 +24,11 @@ type MFAPasswordReadRequest struct {
 	Limit          uint32
 }
 
-// MFAPasswordReader exposes Get, ListMembers and current-self ListOrganizations
-// through a separately selected native password/MFA session owner. Collaborators are borrowed,
-// concurrency-safe and must outlive calls; there are no owned goroutines or
-// caches. NewService and all mutation/active-selection profiles are unchanged.
+// MFAPasswordReader exposes Get, ListMembers, current-self ListOrganizations and
+// ListMyTeams through a separately selected native password/MFA session owner.
+// Collaborators are borrowed, concurrency-safe and must outlive calls; there are
+// no owned goroutines or caches. NewService and all mutation/active-selection
+// profiles are unchanged.
 type MFAPasswordReader struct{ core *Service }
 
 // NewMFAPasswordReader validates immutable read composition without IO.

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Let the selected completed password/MFA cookie reader list the user's own
+  teams through the existing bounded membership query and operation policy.
+  Recheck the same cookie and factor without renewing original freshness.
+
 - Let the selected social OAuth cookie reader list the user's organizations.
   Recheck the same session, linked credential and policy before returning a page.
 

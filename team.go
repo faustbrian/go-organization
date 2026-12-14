@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	identity "github.com/faustbrian/go-identity"
+	"github.com/faustbrian/go-identity/session"
 )
 
 const (
@@ -204,6 +205,12 @@ func (s *Service) ListTeamMembers(ctx context.Context, r TeamReadRequest) (View,
 }
 
 func (s *Service) readTeams(ctx context.Context, r TeamReadRequest, op Operation) (out View, err error) {
+	return s.readTeamsWithAuthentication(ctx, r, op, func(ctx context.Context) (session.GetResult, identity.UserID, error) {
+		return s.authenticate(ctx, r.Authentication)
+	})
+}
+
+func (s *Service) readTeamsWithAuthentication(ctx context.Context, r TeamReadRequest, op Operation, authenticate func(context.Context) (session.GetResult, identity.UserID, error)) (out View, err error) {
 	defer func() {
 		if recover() != nil {
 			out, err = View{}, ErrUnavailable
@@ -218,7 +225,7 @@ func (s *Service) readTeams(ctx context.Context, r TeamReadRequest, op Operation
 	if s.config.ValidateCanonicalID(bounded, r.OrganizationID) != nil || r.TeamID != "" && s.config.ValidateCanonicalID(bounded, r.TeamID) != nil {
 		return out, ErrInvalidInput
 	}
-	_, actor, err := s.authenticate(bounded, r.Authentication)
+	_, actor, err := authenticate(bounded)
 	if err != nil {
 		return out, err
 	}
@@ -238,7 +245,7 @@ func (s *Service) readTeams(ctx context.Context, r TeamReadRequest, op Operation
 	}
 	// Bounded callbacks confer no lease: re-read native session and membership
 	// after policy, preserving the same organization epoch before disclosure.
-	if _, current, e := s.authenticate(bounded, r.Authentication); e != nil || current != actor {
+	if _, current, e := authenticate(bounded); e != nil || current != actor {
 		if e != nil {
 			return View{}, e
 		}
