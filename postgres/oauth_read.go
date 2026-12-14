@@ -22,8 +22,9 @@ type OAuthReaderConfig struct {
 	Authorization authorization.Service
 }
 
-// NewOAuthReader composes read-only Get and ListMembers with the existing native
-// OAuth cookie owner. It performs no IO and owns no resources; the borrowed primary
+// NewOAuthReader composes read-only Get, ListMembers and current-self
+// ListOrganizations with the existing native OAuth cookie owner.
+// It performs no IO and owns no resources; the borrowed primary
 // pool must outlive calls. Install the selected identity, authorization, MFA, OAuth
 // and session histories first. Only the exact OAuth admission profile is selected:
 // there is no password/enterprise fallback, HTTP, active selection, mutation, cache,

@@ -22,8 +22,9 @@ type PasskeyReaderConfig struct {
 	Authorization authorization.Service
 }
 
-// NewPasskeyReader composes read-only Get and ListMembers with the existing
-// native passkey-only session owner. It performs no IO and owns no resources;
+// NewPasskeyReader composes read-only Get, ListMembers and current-self
+// ListOrganizations with the existing native passkey-only session owner.
+// It performs no IO and owns no resources;
 // the borrowed primary pool and session authority must outlive calls. Install
 // the selected identity, authorization, MFA, passkey and session histories first,
 // and supply the passkey adapter's NewSessionAuthority for the same database/RP.

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Pin current-self organization listing for the existing native passkey
+  and social OAuth cookie readers.
+
 - Consume the native completed password/MFA self-list in the standalone
   PostgreSQL module. Use its bounded existing organization list and cursor.
 
