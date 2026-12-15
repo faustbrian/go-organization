@@ -523,6 +523,14 @@ for the shared design language.
 
 ## Optional team-membership profile
 
+The portable `TeamActiveSetRequest` represents an exact team selection or
+explicit clear for one original session. Use `OptionalTeamID{Present: true,
+Value: teamID}` for selection and the zero optional value to clear.
+`TeamActiveSetAuthentication` carries the original native cookie and CSRF
+synchronizer; the legacy bearer-only authentication type is unchanged.
+`Validate` checks syntax only and does not establish membership, authenticate
+the cookie, persist a preference, or mount an HTTP operation.
+
 Set the same explicit `TeamConfig{Version: 1, MaximumTeams: 100,
 MaximumMembers: 100}` on core and native contributor configuration, and install
 the adapter's forward `TeamMigrationSource` after existing organization

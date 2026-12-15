@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Define active-team select and clear requests with exact session scope,
+  explicit native cookie/CSRF custody and original-command key.
+
 - Let the selected completed password/MFA cookie recipient list their own
   invitations before joining an organization. Preserve the existing
   recipient policy and the original session observation deadline.
