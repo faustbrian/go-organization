@@ -135,6 +135,14 @@ The migration has no destructive Down. Reverting callers retains the table and
 existing evidence; old constructors, writers and inventory do not access it and
 work without it. No grant, role or local membership semantics change.
 
+`ObserveDirectoryTeamMemberInventoryPage` reads larger retained inventories in
+group, team and user order, up to 128 parents per statement. Pass the zero
+cursor to start and the returned `Next` to continue only when `More` is true.
+The cursor belongs to the exact source, generation and mapping. Pages do not
+share a snapshot: an empty or final page proves neither absence nor removal
+authority. Enforce current authority again in each protected mutation. No new
+migration is required beyond the existing member-inventory history.
+
 `ObserveDirectoryTeamMemberInventory` preserves the old bounded snapshot and
 `Complete` semantics. Each entry contains unchanged `Parent` facts and a separate
 optional `Source`. `Source` is zero unless its stored parent and organization-

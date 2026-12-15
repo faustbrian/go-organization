@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Read retained directory team and member attribution in bounded keyset
+  pages. Bind continuation to the current source, generation and mapping;
+  keep the whole-inventory API and all mutation authority unchanged.
+
 - Select or clear the current team preference of an explicitly supported
   password browser session. Keep original keyed recovery, current membership,
   and the original session lifetime unchanged.
