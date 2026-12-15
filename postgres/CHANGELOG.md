@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Compose exact native OTP and magic-link cookie readers for current
+  organization and membership queries without enabling any mutations.
+
 - Fence the exact original native team membership in the active-team
   participant's protected Work before committing a preference.
 

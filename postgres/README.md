@@ -1,5 +1,12 @@
 # go-organization/postgres
 
+## Explicit OTP and magic-link reads
+
+Select `NewOTPReader` or `NewMagicLinkReader` with its corresponding native
+session configuration and current authorization policy. Install the selected
+session owner's migration history before use. The adapter does not attempt a
+password fallback, modify session state, or mount HTTP routes.
+
 ## Opt-in passkey-only reads
 
 `NewPasskeyReader(pool, PasskeyReaderConfig{Core: coreConfig,
