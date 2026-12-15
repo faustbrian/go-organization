@@ -204,18 +204,30 @@ type operationInvocation struct {
 	intent                  identity.RequestIntent
 	op                      organization.Operation
 	original                organization.Command
+	originalBinding         identity.CommandBinding
 	retainedPreparedCommand PreparedCommand
 	failure                 error
 	prepare                 func(context.Context, *Service, identity.CommandID) (organization.Command, error)
+	prepareNative           func(context.Context, *Service, identity.CommandID) (PreparedCommand, error)
+	teamSelectionCSRF       *session.CSRFToken
+}
+
+func (p *operationInvocation) feature() kernel.FeatureRegistration {
+	operation := p.op.Descriptor()
+	if p.op == organization.TeamActiveSet {
+		operation = session.TeamSelectionOperation()
+	}
+	return kernel.FeatureRegistration{Contributor: p.service.participant.Descriptor(), Operation: operation}
 }
 
 func (s *operationServiceState) compose(p *operationInvocation) (*Service, error) {
 	actor := *s.source.participant
 	if p != nil {
-		if p.prepare != nil {
+		if p.prepare != nil || p.prepareNative != nil {
 			actor.operationInput = p.prepareInput
 		}
 		actor.operationRestore = p.restoreInput
+		actor.teamSelectionCSRF = p.teamSelectionCSRF
 	}
 	// A Work binds the exact per-invocation participant, so it needs its own
 	// immutable registry. This finite profile selects audit's native defaults
@@ -249,7 +261,16 @@ func (s *operationServiceState) keyedPrepared(ctx context.Context, auth organiza
 	return s.keyedPreparation(ctx, auth, op, key, fields, network, nil, prepare)
 }
 
-func (s *operationServiceState) keyedPreparation(ctx context.Context, auth organization.Authentication, op organization.Operation, key identity.IdempotencyKey, fields []identity.FeatureField, network string, prepare func(context.Context, *Service, identity.CommandID) (organization.Command, error), prepareNative func(context.Context, *Service, identity.CommandID) (PreparedCommand, error)) (out organization.StoreResult, err error) {
+func (s *operationServiceState) keyedPreparation(ctx context.Context, auth organization.Authentication, op organization.Operation, key identity.IdempotencyKey, fields []identity.FeatureField, network string, prepare func(context.Context, *Service, identity.CommandID) (organization.Command, error), prepareNative func(context.Context, *Service, identity.CommandID) (PreparedCommand, error)) (organization.StoreResult, error) {
+	p := &operationInvocation{state: s, op: op, prepare: prepare, prepareNative: prepareNative}
+	return s.keyedForPrincipal(ctx, auth.TenantID, key, fields, network, p,
+		func(ctx context.Context) (identity.UserID, error) { return s.actor(ctx, auth) },
+		func(ctx context.Context, service *Service, binding identity.CommandBinding) (organization.StoreResult, error) {
+			return service.Recover(ctx, auth, Recovery{Binding: binding})
+		})
+}
+
+func (s *operationServiceState) keyedForPrincipal(ctx context.Context, tenant identity.TenantID, key identity.IdempotencyKey, fields []identity.FeatureField, network string, p *operationInvocation, admit func(context.Context) (identity.UserID, error), recoverOriginal func(context.Context, *Service, identity.CommandBinding) (organization.StoreResult, error)) (out organization.StoreResult, err error) {
 	if !operationNetwork(network) {
 		return out, organization.ErrInvalidInput
 	}
@@ -260,7 +281,7 @@ func (s *operationServiceState) keyedPreparation(ctx context.Context, auth organ
 			err = organization.ErrUnavailable
 		}
 	}()
-	actor, err := s.actor(ctx, auth)
+	actor, err := admit(ctx)
 	if err != nil {
 		return out, err
 	}
@@ -269,27 +290,15 @@ func (s *operationServiceState) keyedPreparation(ctx context.Context, auth organ
 	if err != nil {
 		return out, organization.ErrInvalidInput
 	}
-	p := &operationInvocation{state: s, intent: intent, op: op, prepare: prepare}
-	if prepareNative != nil {
-		p.prepare = func(ctx context.Context, service *Service, id identity.CommandID) (organization.Command, error) {
-			prepared, err := prepareNative(ctx, service, id)
-			if err != nil {
-				return organization.Command{}, err
-			}
-			if prepared.state == nil || prepared.state.owner != service {
-				return organization.Command{}, organization.ErrInvalidInput
-			}
-			p.retainedPreparedCommand = prepared
-			return prepared.state.core, nil
-		}
-	}
+	p.intent = intent
 	p.service, err = s.compose(p)
 	if err != nil {
 		return out, err
 	}
-	scope := kernel.RequestKeyScope{TenantID: auth.TenantID, ActorID: identity.ActorID(actor), ActorKind: authorization.SubjectUser, Method: "POST", RouteID: string(op)}
-	caller := authorization.DecisionContext{PolicyRevision: authorization.Revision(s.config.RequestKeys.Policy.PolicyVersion), Request: authorization.Request{Tenant: authorization.TenantID(auth.TenantID), Subject: authorization.Subject{Kind: authorization.SubjectUser, ID: authorization.SubjectID(actor)}, Action: authorization.Action(op), Resource: authorization.Resource{Type: "identity.request-admission", ID: authorization.ResourceID(op)}}}
-	k, wire, err := p.service.config.Coordinator.ResolvePreparedRequestKey(ctx, scope, key, intent, caller, kernel.FeatureRegistration{Contributor: p.service.participant.Descriptor(), Operation: op.Descriptor()}, p.service.participant)
+	op := p.op
+	scope := kernel.RequestKeyScope{TenantID: tenant, ActorID: identity.ActorID(actor), ActorKind: authorization.SubjectUser, Method: "POST", RouteID: string(op)}
+	caller := authorization.DecisionContext{PolicyRevision: authorization.Revision(s.config.RequestKeys.Policy.PolicyVersion), Request: authorization.Request{Tenant: authorization.TenantID(tenant), Subject: authorization.Subject{Kind: authorization.SubjectUser, ID: authorization.SubjectID(actor)}, Action: authorization.Action(op), Resource: authorization.Resource{Type: "identity.request-admission", ID: authorization.ResourceID(op)}}}
+	k, wire, err := p.service.config.Coordinator.ResolvePreparedRequestKey(ctx, scope, key, intent, caller, p.feature(), p.service.participant)
 	defer clear(wire)
 	if err != nil {
 		if p.failure != nil {
@@ -300,10 +309,10 @@ func (s *operationServiceState) keyedPreparation(ctx context.Context, auth organ
 		}
 		var unknown identity.UnknownCommitError
 		if errors.As(err, &unknown) {
-			if x, inputErr := p.original.Input(); inputErr == nil && x.Binding.CommandID == unknown.CommandID {
-				out = operationCorrelation(x.Binding)
+			if p.originalBinding.CommandID != "" && p.originalBinding.CommandID == unknown.CommandID {
+				out = operationCorrelation(p.originalBinding)
 				out.Receipt.Outcome = identity.CommitOutcomeUnknown
-				out.Receipt.Feature = &identity.FeatureReceipt{Operation: op.Descriptor()}
+				out.Receipt.Feature = &identity.FeatureReceipt{Operation: p.feature().Operation}
 			}
 		}
 		return out, operationError(ctx, err)
@@ -312,8 +321,7 @@ func (s *operationServiceState) keyedPreparation(ctx context.Context, auth organ
 	if err != nil {
 		return out, err
 	}
-	x, originalErr := p.original.Input()
-	if originalErr == nil && x.Binding == binding {
+	if p.originalBinding == binding {
 		// Lifecycle's password-owned signed framing cannot be reconstructed by
 		// MapCommand. Keep the exact native preparation admitted for this key;
 		// discarded contenders and matching retries never execute their candidate.
@@ -326,10 +334,10 @@ func (s *operationServiceState) keyedPreparation(ctx context.Context, auth organ
 		}
 		return p.service.Execute(ctx, prepared)
 	}
-	out, err = p.service.Recover(ctx, auth, Recovery{Binding: binding})
+	out, err = recoverOriginal(ctx, p.service, binding)
 	// Exact-session selection requires current disclosure authority even for
 	// correlation; a sibling or denied caller must receive no original binding.
-	if out.Receipt.Binding.CommandID == "" && op != organization.ActiveSet {
+	if out.Receipt.Binding.CommandID == "" && op != organization.ActiveSet && op != organization.TeamActiveSet {
 		// Confirmed original mapping is correlation only. Missing/denied
 		// journals retain the kernel's error, not an invented NotCommitted or
 		// successful receipt, and never permit new execution under this key.
@@ -395,20 +403,19 @@ func (p *Contributor) RestoreRequestKey(ctx context.Context, b kernel.RequestKey
 func (p *operationInvocation) prepareInput(ctx context.Context, b kernel.RequestKeyPreparationBinding, intent identity.RequestIntent) ([]byte, error) {
 	expected, _ := p.intent.Fields()
 	actual, ok := intent.Fields()
-	if !ok || !reflect.DeepEqual(expected, actual) || b.Feature != (kernel.FeatureRegistration{Contributor: p.service.participant.Descriptor(), Operation: p.op.Descriptor()}) {
+	if !ok || !reflect.DeepEqual(expected, actual) || b.Feature != p.feature() {
 		return nil, organization.ErrInvalidInput
 	}
-	command, err := p.prepare(ctx, p.service, b.Admission.CommandID)
+	binding, err := p.prepareOriginal(ctx, b.Admission.CommandID)
 	if err != nil {
 		p.failure = err
 		return nil, err
 	}
-	x, err := command.Input()
-	if err != nil || x.Binding.CommandID != b.Admission.CommandID || x.Binding.TenantID != b.Scope.TenantID || x.Binding.ActorID != b.Scope.ActorID || x.Binding.OperationID != b.Scope.RouteID {
+	if binding.CommandID != b.Admission.CommandID || binding.TenantID != b.Scope.TenantID || binding.ActorID != b.Scope.ActorID || binding.OperationID != b.Scope.RouteID {
 		return nil, organization.ErrForbidden
 	}
-	p.original = command
-	plain, err := json.Marshal(operationStoredBinding(x.Binding))
+	p.originalBinding = binding
+	plain, err := json.Marshal(operationStoredBinding(binding))
 	defer clear(plain)
 	if err != nil || len(plain) > 4096 {
 		return nil, organization.ErrInvalidInput
@@ -424,12 +431,36 @@ func (p *operationInvocation) prepareInput(ctx context.Context, b kernel.Request
 	return sealed.MarshalBinary()
 }
 
+func (p *operationInvocation) prepareOriginal(ctx context.Context, id identity.CommandID) (identity.CommandBinding, error) {
+	if p.prepareNative != nil {
+		prepared, err := p.prepareNative(ctx, p.service, id)
+		if err != nil {
+			return identity.CommandBinding{}, err
+		}
+		if prepared.state == nil || prepared.state.owner != p.service {
+			return identity.CommandBinding{}, organization.ErrInvalidInput
+		}
+		p.retainedPreparedCommand = prepared
+		return prepared.state.binding, nil
+	}
+	command, err := p.prepare(ctx, p.service, id)
+	if err != nil {
+		return identity.CommandBinding{}, err
+	}
+	input, err := command.Input()
+	if err != nil {
+		return identity.CommandBinding{}, organization.ErrForbidden
+	}
+	p.original = command
+	return input.Binding, nil
+}
+
 // Alias only the safe original binding inside authenticated native ciphertext;
 // this deliberately does not serialize a command, session, bearer or client key.
 type operationStoredBinding identity.CommandBinding
 
 func (p *operationInvocation) inputContext(b kernel.RequestKeyPreparationBinding) (envelope.Context, error) {
-	if b.Namespace != p.state.config.RequestKeys.Namespace || b.Scope.Method != "POST" || b.Scope.RouteID != string(p.op) || b.Feature != (kernel.FeatureRegistration{Contributor: p.service.participant.Descriptor(), Operation: p.op.Descriptor()}) || b.PolicyVersion != p.state.config.RequestKeys.Policy.PolicyVersion || b.Admission.CommandID == "" || b.Admission.FingerprintKeyVersion == 0 || b.IntentDigest == ([32]byte{}) {
+	if b.Namespace != p.state.config.RequestKeys.Namespace || b.Scope.Method != "POST" || b.Scope.RouteID != string(p.op) || b.Feature != p.feature() || b.PolicyVersion != p.state.config.RequestKeys.Policy.PolicyVersion || b.Admission.CommandID == "" || b.Admission.FingerprintKeyVersion == 0 || b.IntentDigest == ([32]byte{}) {
 		return envelope.Context{}, organization.ErrInvalidInput
 	}
 	wire, err := json.Marshal(struct {
@@ -476,7 +507,7 @@ func (p *operationInvocation) restoreInput(ctx context.Context, b kernel.Request
 		return identity.CommandBinding{}, organization.ErrUnavailable
 	}
 	binding := identity.CommandBinding(stored)
-	if binding.CommandID != b.Admission.CommandID || binding.TenantID != b.Scope.TenantID || binding.ActorID != b.Scope.ActorID || binding.ActorKind != b.Scope.ActorKind || binding.OperationID != b.Scope.RouteID || binding.PolicyID != p.state.source.config.Core.PolicyID || binding.PolicyVersion != p.state.source.config.Core.PolicyVersion || binding.ValidateFor(p.op.Descriptor()) != nil {
+	if binding.CommandID != b.Admission.CommandID || binding.TenantID != b.Scope.TenantID || binding.ActorID != b.Scope.ActorID || binding.ActorKind != b.Scope.ActorKind || binding.OperationID != b.Scope.RouteID || binding.PolicyID != p.state.source.config.Core.PolicyID || binding.PolicyVersion != p.state.source.config.Core.PolicyVersion || binding.ValidateFor(p.feature().Operation) != nil {
 		return identity.CommandBinding{}, organization.ErrUnavailable
 	}
 	return binding, nil

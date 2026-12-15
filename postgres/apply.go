@@ -46,6 +46,9 @@ func (p *Contributor) ApplyFeature(ctx context.Context, w kernel.Work, command i
 	if c.operation == organization.ActiveSet {
 		return p.applyActiveOrganization(ctx, w, c, command)
 	}
+	if c.operation == organization.TeamActiveSet {
+		return p.applyActiveTeamSelection(ctx, w, c, command)
+	}
 	var primary passwordpg.ActionPrimaryAdmission
 	if c.operation == organization.OwnerTransfer {
 		primary, e = p.restoreTransfer(ctx, c, command)

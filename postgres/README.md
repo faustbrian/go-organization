@@ -1,5 +1,18 @@
 # go-organization/postgres
 
+## Explicit active-team preference
+
+Select `ContributorConfig.ActiveTeam` and the matching `TeamSelectionSessions`
+password browser reader before calling `OperationService.TeamActiveSet`. Apply
+the session owner's `TeamSelectionMigrationSource` for the same session schema.
+Pass the original cookie, stored synchronizer, explicit team or clear, and
+the original key. Supply the trusted shared safe-rate callback, which runs
+after current caller admission. A selection requires current own-team
+membership; it confers no permissions and does not change session freshness.
+A matching key recovers the original outcome and reads the current preference
+without reapplying the command. Selected-organization browser sessions and
+other authentication methods are not admitted by this profile.
+
 ## Explicit OTP and magic-link reads
 
 Select `NewOTPReader` or `NewMagicLinkReader` with its corresponding native

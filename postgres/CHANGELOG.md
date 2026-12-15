@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Select or clear the current team preference of an explicitly supported
+  password browser session. Keep original keyed recovery, current membership,
+  and the original session lifetime unchanged.
+
 - Compose exact native OTP and magic-link cookie readers for current
   organization and membership queries without enabling any mutations.
 

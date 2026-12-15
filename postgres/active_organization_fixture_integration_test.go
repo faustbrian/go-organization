@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ import (
 	bearerauth "github.com/faustbrian/go-authentication/v2"
 	auth "github.com/faustbrian/go-authentication/v3"
 	"github.com/faustbrian/go-authorization/v3"
+	capabilitypg "github.com/faustbrian/go-capability/postgres/identity"
 	"github.com/faustbrian/go-clock"
 	identifier "github.com/faustbrian/go-identifier/v2"
 	identity "github.com/faustbrian/go-identity"
@@ -63,10 +65,88 @@ type activeOrganizationFixture struct {
 	material                  func(string) []byte
 	owner, member             organization.Authentication
 	cookieMember              organization.Authentication
+	cookieMemberCSRF          session.CSRFToken
 	spareMember               organization.Authentication
 	ownerID, memberID         identity.UserID
 	signinOwner, signinMember func() organization.Authentication
 	ownerProof                func(*passwordpg.ReauthenticationService, organization.Authentication, ...organization.Operation) auth.ReauthenticationProof
+}
+
+type activeOrganizationMigrationFiles struct{ files fs.FS }
+
+func (f activeOrganizationMigrationFiles) ReadDir(ctx context.Context, root string, limits migrations.SourceDirectoryLimits) ([]migrations.SourceEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	entries, err := fs.ReadDir(f.files, root)
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) > limits.MaxEntries {
+		return nil, migrations.ErrSourceLimit
+	}
+	result := make([]migrations.SourceEntry, 0, len(entries))
+	total := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if len(name) > limits.MaxNameBytes || len(name) > limits.MaxTotalNameBytes-total {
+			return nil, migrations.ErrSourceLimit
+		}
+		total += len(name)
+		result = append(result, migrations.SourceEntry{Name: name, Directory: entry.IsDir()})
+	}
+	return result, ctx.Err()
+}
+
+func (f activeOrganizationMigrationFiles) ReadFile(ctx context.Context, name string, limit int) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	file, err := f.files.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > int64(limit) {
+		return nil, migrations.ErrSourceLimit
+	}
+	wire, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(wire) > limit {
+		return nil, migrations.ErrSourceLimit
+	}
+	return wire, ctx.Err()
+}
+
+func installActiveOrganizationCapabilities(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+	source, err := migrations.NewFSSource(activeOrganizationMigrationFiles{files: capabilitypg.Migrations()}, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err := migrationpg.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err = backend.ForNamespace("identity_capability")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := migrations.NewRunner(source, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The native-only concurrent index cannot enter Reference's transactional
+	// command batches. Retain the owner's full source, mode and existing history.
+	if _, err := runner.Up(ctx); err != nil {
+		t.Fatal("install immutable native capability migrations", err)
+	}
 }
 
 func (f *activeOrganizationFixture) installSelectionPreservingPopulatedRows(t *testing.T) {
@@ -398,6 +478,7 @@ func newActiveOrganizationFixture(t *testing.T) *activeOrganizationFixture {
 			t.Error("identity graph cleanup failed")
 		}
 	})
+	installActiveOrganizationCapabilities(t, ctx, db)
 	modules := []reference.ModuleID{"identity/postgres", "identity/risk/postgres", "identity/otp/postgres", "identity/session/postgres", "identity/delivery/postgres", "authorization/postgres", "audit/postgres", "outbox/postgres", "outbox/postgres/identity", "rate-limit/postgres", "identity/password/postgres", "identity/mfa/postgres", "capability/postgres/identity"}
 	plan, e := graph.stores.ReferenceMigrationPlan(ctx, reference.ReferenceMigrationPlanRequest{Modules: modules})
 	if e != nil {
@@ -466,6 +547,7 @@ func newActiveOrganizationFixture(t *testing.T) *activeOrganizationFixture {
 	}
 	nativeSignin := selectionSigninService(t, ctx, pool, graph, material)
 	var cookieMember organization.Authentication
+	var cookieMemberCSRF session.CSRFToken
 	register := func() (organization.Authentication, identity.UserID, func() organization.Authentication, func(*passwordpg.ReauthenticationService, organization.Authentication, ...organization.Operation) auth.ReauthenticationProof) {
 		t.Helper()
 		client := server.Client()
@@ -494,6 +576,12 @@ func newActiveOrganizationFixture(t *testing.T) *activeOrganizationFixture {
 			closed := response.Body.Close()
 			if e != nil || closed != nil || len(payload) > 16384 || response.Header.Get("Cache-Control") != "no-store" {
 				t.Fatal("native identity response boundary failed")
+			}
+			if path == "/v1/password/signin" && response.StatusCode == http.StatusOK {
+				cookieMemberCSRF, e = session.ParseCSRFToken(response.Header.Get("X-CSRF-Token"))
+				if e != nil {
+					t.Fatal("actual cookie signin omitted original synchronizer")
+				}
 			}
 			return response.StatusCode, payload, response.Cookies()
 		}
@@ -558,5 +646,5 @@ func newActiveOrganizationFixture(t *testing.T) *activeOrganizationFixture {
 	}
 	owner, ownerID, signinOwner, ownerProof := register()
 	member, memberID, signinMember, _ := register()
-	return &activeOrganizationFixture{ctx: ctx, pool: pool, db: db, graph: graph, sessions: sessions, profile: profile, lookup: lookup, keys: keys, material: material, owner: owner, member: member, cookieMember: cookieMember, ownerID: ownerID, memberID: memberID, signinOwner: signinOwner, signinMember: signinMember, ownerProof: ownerProof}
+	return &activeOrganizationFixture{ctx: ctx, pool: pool, db: db, graph: graph, sessions: sessions, profile: profile, lookup: lookup, keys: keys, material: material, owner: owner, member: member, cookieMember: cookieMember, cookieMemberCSRF: cookieMemberCSRF, ownerID: ownerID, memberID: memberID, signinOwner: signinOwner, signinMember: signinMember, ownerProof: ownerProof}
 }

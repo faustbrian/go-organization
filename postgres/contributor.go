@@ -48,8 +48,15 @@ type ContributorConfig struct {
 	// OrganizationSelectionMigrationSource and compose its selected reader
 	// with this Repository as OrganizationSessionAuthority before use.
 	ActiveOrganization bool
-	DirectoryImport    DirectoryOrganizationImportConfig
+	// ActiveTeam opts into exact-session team preference writes with the
+	// selected browser synchronizer, independent of active-organization writes.
+	ActiveTeam      *ActiveTeamConfig
+	DirectoryImport DirectoryOrganizationImportConfig
 }
+
+// ActiveTeamConfig selects the trusted browser synchronizer key for native
+// team preference writes.
+type ActiveTeamConfig struct{ CSRFKey session.CSRFKey }
 
 // Contributor is an immutable open registered participant, not a coordinator or
 // permission engine. It only operates on the original serial invocation's Work.
@@ -80,6 +87,8 @@ type Contributor struct {
 	// direct revocation and raw explicit writers retain their existing paths.
 	naturalTeamRoleRevoke bool
 	selection             *sessionpg.OrganizationSelectionEffect
+	teamSelection         *sessionpg.TeamSelectionEffect
+	teamSelectionCSRF     *session.CSRFToken
 }
 
 var _ kernel.FeatureCommitContributor = (*Contributor)(nil)
@@ -116,6 +125,18 @@ func NewContributor(repository *Repository, c ContributorConfig) (*Contributor, 
 			return nil, organization.ErrInvalidInput
 		}
 	}
+	if c.ActiveTeam != nil {
+		if c.ActiveTeam.CSRFKey.Version() == 0 || c.Teams.MaximumTeams == 0 {
+			return nil, organization.ErrInvalidInput
+		}
+		selected := *c.ActiveTeam
+		participant.config.ActiveTeam = &selected
+		var err error
+		participant.teamSelection, err = sessionpg.NewTeamSelectionEffect(c.Session)
+		if err != nil {
+			return nil, organization.ErrInvalidInput
+		}
+	}
 	return participant, nil
 }
 
@@ -129,6 +150,9 @@ func (p *Contributor) FeatureOperations() []identity.FeatureOperation {
 	}
 	if p != nil && p.selection != nil {
 		ops = append(ops, organization.ActiveSet.Descriptor())
+	}
+	if p != nil && p.teamSelection != nil {
+		ops = append(ops, session.TeamSelectionOperation())
 	}
 	if p != nil && p.config.Lifecycle.Version == 1 {
 		ops = append(ops, organization.Archive.Descriptor(), organization.Restore.Descriptor())
@@ -183,6 +207,7 @@ type nativeCommand struct {
 	lifecycleReason                         string
 	actorFactorVersion, targetFactorVersion uint64
 	selection                               session.OrganizationSelectionCommand
+	activeTeam                              *activeTeamMutation
 	directoryImport                         *directoryOrganizationImportIntent
 }
 
@@ -277,6 +302,9 @@ func (p *Contributor) decode(command identity.Command) (nativeCommand, error) {
 	}
 	if op == directoryOrganizationImport {
 		return p.decodeDirectoryImport(s)
+	}
+	if op == organization.TeamActiveSet {
+		return p.decodeActiveTeamSelection(s)
 	}
 	if s.Operation != op.Descriptor() || s.Operation.Validate() != nil {
 		return bad()
@@ -478,6 +506,9 @@ func (p *Contributor) ValidateFeatureCommand(command identity.Command, plan kern
 	if c.operation == organization.ActiveSet {
 		return p.validateActiveOrganizationPlan(c, plan)
 	}
+	if c.operation == organization.TeamActiveSet {
+		return p.validateActiveTeamSelectionPlan(c, plan)
+	}
 	event, action := events(c.operation)
 	if plan.Feature == nil || plan.Feature.Contributor != p.Descriptor() || plan.Feature.Operation != c.spec.Operation || plan.SubjectType != "organization" || plan.Lifecycle == nil || plan.Lifecycle.EventType != event || plan.Lifecycle.BeforeVersion != c.org.Version || plan.Lifecycle.AfterVersion != commandOrganizationSuccessor(c) || len(plan.Audits) != 1 || plan.Audits[0].EventType != action || plan.Audits[0].RetentionClass != "protected" || plan.Capability != nil || plan.Delivery != nil || plan.CommandCounters == nil {
 		return organization.ErrInvalidInput
@@ -667,6 +698,9 @@ func (p *Contributor) CheckFeatureCommit(ctx context.Context, w kernel.Work, com
 			return err
 		}
 		return p.selection.Check(ctx, w, p, command)
+	}
+	if c.operation == organization.TeamActiveSet {
+		return p.checkActiveTeamSelection(ctx, w, c, command)
 	}
 	if c.directoryImport != nil {
 		if err := p.checkDirectoryImportSource(ctx, w, c); err != nil {

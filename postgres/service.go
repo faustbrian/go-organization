@@ -26,12 +26,15 @@ import (
 // and lifecycle outbox. Core and contributor limits/policy must agree exactly.
 // These borrowed owners must outlive calls. No background resources are owned.
 type ServiceConfig struct {
-	Core          organization.Config
-	Sessions      *session.SessionService
-	Authorization authorization.Service
-	Risk          *riskpg.Repository
-	Coordinator   *kernel.Coordinator
-	Registry      *kernel.ContributorRegistry
+	Core     organization.Config
+	Sessions *session.SessionService
+	// TeamSelectionSessions is the separately selected password browser
+	// reader. Existing organization operations keep their bearer reader.
+	TeamSelectionSessions *session.SessionService
+	Authorization         authorization.Service
+	Risk                  *riskpg.Repository
+	Coordinator           *kernel.Coordinator
+	Registry              *kernel.ContributorRegistry
 }
 
 // Service provides native public organization operations without application-
@@ -40,10 +43,11 @@ type ServiceConfig struct {
 // ContributorConfig.ActiveOrganization and the selected native session reader;
 // cookie/MFA/passkey selection and an HTTP selection handler are not provided.
 type Service struct {
-	core         *organization.Service
-	participant  *Contributor
-	config       ServiceConfig
-	contributors []kernel.ContributorDescriptor
+	core            *organization.Service
+	participant     *Contributor
+	config          ServiceConfig
+	contributors    []kernel.ContributorDescriptor
+	teamPreferences *sessionpg.Repository
 }
 
 func NewService(p *Contributor, c ServiceConfig) (*Service, error) {
@@ -59,6 +63,17 @@ func NewService(p *Contributor, c ServiceConfig) (*Service, error) {
 	// This selector composes protected velocity counters, not richer signal
 	// providers. Validate the actual native repository's immutable policy so
 	// an enabled status/CAPTCHA requirement cannot be silently skipped.
+	if (p.teamSelection == nil) != (c.TeamSelectionSessions == nil) {
+		return nil, organization.ErrInvalidInput
+	}
+	var teamPreferences *sessionpg.Repository
+	if p.teamSelection != nil {
+		var err error
+		teamPreferences, err = sessionpg.NewRepository(p.repository.pool, p.config.Session)
+		if err != nil {
+			return nil, organization.ErrInvalidInput
+		}
+	}
 	if p.selection != nil && c.Risk.ValidateCounterOnlyOperation(risk.Action(organization.ActiveSet)) != nil {
 		return nil, organization.ErrInvalidInput
 	}
@@ -89,7 +104,7 @@ func NewService(p *Contributor, c ServiceConfig) (*Service, error) {
 	if len(selected) != 5 || counts["identity/postgres"] != 1 || counts["organization/postgres"] != 1 || counts["identity/risk/postgres"] != 1 || counts["audit/postgres"] != 1 || counts["outbox/postgres"] != 1 {
 		return nil, organization.ErrInvalidInput
 	}
-	return &Service{core: core, participant: p, config: c, contributors: selected}, nil
+	return &Service{core: core, participant: p, config: c, contributors: selected, teamPreferences: teamPreferences}, nil
 }
 
 // PreparedCommand retains one exact original keyed command and native plan.
@@ -266,6 +281,9 @@ func (s *Service) plan(c identity.Command, counters kernel.CommandCounterPlan, n
 	if n.operation == organization.ActiveSet {
 		return s.activeOrganizationPlan(c, counters, now, n)
 	}
+	if n.operation == organization.TeamActiveSet {
+		return s.activeTeamSelectionPlan(c, counters, now, n)
+	}
 	event, action := events(n.operation)
 	after := commandOrganizationSuccessor(n)
 	builder, e := audit.NewBuilder(audit.BuilderConfig{})
@@ -294,6 +312,9 @@ func (s *Service) Execute(ctx context.Context, p PreparedCommand) (organization.
 	u := &unitOfWork{service: s, prepared: p.state}
 	if organization.Operation(p.state.binding.OperationID) == directoryOrganizationImport {
 		return s.executeDirectoryOrganizationImport(ctx, p.state, u)
+	}
+	if organization.Operation(p.state.binding.OperationID) == organization.TeamActiveSet {
+		return u.Execute(ctx, p.state.core)
 	}
 	return s.core.Execute(ctx, p.state.core, u)
 }
@@ -592,7 +613,7 @@ func (u *unitOfWork) Recover(ctx context.Context, id identity.CommandID) (organi
 }
 
 func mutationResult(b identity.CommandBinding, r identity.CommandResult) organization.StoreResult {
-	if organization.Operation(b.OperationID) == organization.ActiveSet {
+	if op := organization.Operation(b.OperationID); op == organization.ActiveSet || op == organization.TeamActiveSet {
 		return organization.StoreResult{Receipt: r, MemberID: b.UserID}
 	}
 	return organization.StoreResult{Receipt: r, OrganizationID: organization.ID(b.RecordID), MemberID: b.UserID}
@@ -601,6 +622,9 @@ func unknown(b identity.CommandBinding) identity.CommandResult {
 	op := organization.Operation(b.OperationID).Descriptor()
 	if organization.Operation(b.OperationID) == directoryOrganizationImport {
 		op = directoryOrganizationImportOperation()
+	}
+	if organization.Operation(b.OperationID) == organization.TeamActiveSet {
+		op = session.TeamSelectionOperation()
 	}
 	return identity.CommandResult{Binding: b, Outcome: identity.CommitOutcomeUnknown, Feature: &identity.FeatureReceipt{Operation: op}}
 }
