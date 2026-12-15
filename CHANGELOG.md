@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Select read-only organization and member queries for exact OTP or magic-link
+  cookies. Preserve current membership, policy and the original session window.
+
 - Define active-team select and clear requests with exact session scope,
   explicit native cookie/CSRF custody and original-command key.
 

@@ -1,5 +1,14 @@
 # go-organization
 
+## Explicit OTP and magic-link organization reads
+
+Compose `NewOTPReader` or `NewMagicLinkReader` with its corresponding native
+session service. Each reader accepts only the original cookie from the selected
+signin method. It provides `Get`, `ListMembers`, and `ListOrganizations` under
+current membership and operation policy, with the existing bounded pagination.
+It does not fall back to another signin method, grant organization permissions,
+change session state, or mount any HTTP route.
+
 ## Trusted organization credential authority
 
 `CredentialAuthorityReader` is an optional storage projection for credential
