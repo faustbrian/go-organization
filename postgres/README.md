@@ -1859,6 +1859,17 @@ update and terminal deletion after `TeamLifecycleMigrationSource` and explicit
 profile; its explicit team-binding option adds inherited permissions. Active
 selection and HTTP composition remain unselected.
 
+`Repository.ReadActiveTeamSelection` is the detached membership lookup for
+an active-team preference. Supply the authenticated tenant and human plus
+the requested team. If the original session selects an organization, only
+that exact scope is considered. Otherwise exactly one live, locally held
+matching team membership is required across the human's organizations.
+Missing, incompatible and ambiguous membership are denied without an
+observed selection. A manager role or directory grant does not substitute.
+The result contains original membership versions; it grants no access
+and does not persist the preference. The caller must fence the exact
+memberships again in protected Work before committing.
+
 Recovery re-reads the submitted native session and the original current
 organization/member role, policy and scoped-authority epochs after external
 callbacks, including the kernel disclosure policy. A callback's allow cannot

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Resolve an exact current native team membership for an authenticated
+  subject's active-team preference. Reject ambiguous unscoped team IDs.
+
 - Read exact managed SCIM directory membership attribution in the original
   dry-run transaction without changing membership or its source.
 
