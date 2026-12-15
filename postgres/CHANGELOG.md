@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fence the exact original native team membership in the active-team
+  participant's protected Work before committing a preference.
+
 - Resolve an exact current native team membership for an authenticated
   subject's active-team preference. Reject ambiguous unscoped team IDs.
 

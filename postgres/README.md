@@ -1870,6 +1870,12 @@ The result contains original membership versions; it grants no access
 and does not persist the preference. The caller must fence the exact
 memberships again in protected Work before committing.
 
+`Repository.RequireActiveTeamSelection` provides that fence inside the
+registered active-team participant's original Work. It retains the exact
+current organization, member, team and team-membership locks through commit.
+The participant must derive the expected versions from its original command
+and still owns authentication, session, CSRF, policy and the preference write.
+
 Recovery re-reads the submitted native session and the original current
 organization/member role, policy and scoped-authority epochs after external
 callbacks, including the kernel disclosure policy. A callback's allow cannot
