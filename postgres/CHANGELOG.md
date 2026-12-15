@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Read exact managed SCIM directory membership attribution in the original
+  dry-run transaction without changing membership or its source.
+
 - Opt in to the native completed-MFA invitation reader using the existing
   invitation primary and exact session profile. Recipients can list their
   own pending invitations before becoming members.

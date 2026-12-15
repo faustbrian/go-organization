@@ -45,35 +45,45 @@ func (r *Repository) ObserveDirectoryMembershipAttribution(ctx context.Context, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.maximum)
 	defer cancel()
-	var role, memberVersion, memberEpoch, resource, contributionVersion, ownerVersion, credentialVersion string
-	var memberActive, contributionActive, otherSource bool
-	err := r.pool.Raw().QueryRow(ctx, observeDirectoryMembershipAttributionSQL, string(s.TenantID), string(s.OrganizationID), string(s.UserID), string(s.ProviderID), string(s.ConnectionID)).Scan(&role, &memberVersion, &memberEpoch, &memberActive, &resource, &contributionVersion, &contributionActive, &ownerVersion, &credentialVersion, &otherSource)
+	var row directoryMembershipAttributionRow
+	err := r.pool.Raw().QueryRow(ctx, observeDirectoryMembershipAttributionSQL, string(s.TenantID), string(s.OrganizationID), string(s.UserID), string(s.ProviderID), string(s.ConnectionID)).Scan(&row.role, &row.memberVersion, &row.memberEpoch, &row.memberActive, &row.resource, &row.contributionVersion, &row.contributionActive, &row.ownerVersion, &row.credentialVersion, &row.otherSource)
 	if err != nil {
 		return DirectoryMembershipAttribution{}, storageError(ctx, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return DirectoryMembershipAttribution{}, err
 	}
-	if resource != "" && resource != string(s.ResourceID) {
+	return row.attribution(s)
+}
+
+type directoryMembershipAttributionRow struct {
+	role, memberVersion, memberEpoch, resource           string
+	contributionVersion, ownerVersion, credentialVersion string
+	memberActive, contributionActive, otherSource        bool
+}
+
+func (row directoryMembershipAttributionRow) attribution(source DirectoryMembershipSource) (DirectoryMembershipAttribution, error) {
+	if row.resource != "" && row.resource != string(source.ResourceID) {
 		return DirectoryMembershipAttribution{}, organization.ErrConflict
 	}
 	observed := DirectoryMembershipAttribution{
-		Membership:  DirectoryMembershipObservation{ContributionActive: contributionActive},
-		Local:       memberActive && !contributionActive && !otherSource,
-		OtherSource: otherSource,
+		Membership:  DirectoryMembershipObservation{ContributionActive: row.contributionActive},
+		Local:       row.memberActive && !row.contributionActive && !row.otherSource,
+		OtherSource: row.otherSource,
 	}
-	if observed.OrganizationVersion, err = positive(ownerVersion); err != nil {
+	var err error
+	if observed.OrganizationVersion, err = positive(row.ownerVersion); err != nil {
 		return DirectoryMembershipAttribution{}, err
 	}
-	if observed.CredentialVersion, err = positive(credentialVersion); err != nil {
+	if observed.CredentialVersion, err = positive(row.credentialVersion); err != nil {
 		return DirectoryMembershipAttribution{}, err
 	}
-	if memberVersion != "0" {
-		member := organization.Member{TenantID: s.TenantID, OrganizationID: s.OrganizationID, UserID: s.UserID, Role: organization.Role(role), Active: memberActive}
-		if member.Version, err = positive(memberVersion); err != nil {
+	if row.memberVersion != "0" {
+		member := organization.Member{TenantID: source.TenantID, OrganizationID: source.OrganizationID, UserID: source.UserID, Role: organization.Role(row.role), Active: row.memberActive}
+		if member.Version, err = positive(row.memberVersion); err != nil {
 			return DirectoryMembershipAttribution{}, err
 		}
-		if member.AuthorizationVersion, err = positive(memberEpoch); err != nil {
+		if member.AuthorizationVersion, err = positive(row.memberEpoch); err != nil {
 			return DirectoryMembershipAttribution{}, err
 		}
 		if !member.Role.Valid() {
@@ -81,8 +91,8 @@ func (r *Repository) ObserveDirectoryMembershipAttribution(ctx context.Context, 
 		}
 		observed.Membership.Member = member
 	}
-	if contributionVersion != "0" {
-		if observed.Membership.ContributionVersion, err = positive(contributionVersion); err != nil {
+	if row.contributionVersion != "0" {
+		if observed.Membership.ContributionVersion, err = positive(row.contributionVersion); err != nil {
 			return DirectoryMembershipAttribution{}, err
 		}
 	}
