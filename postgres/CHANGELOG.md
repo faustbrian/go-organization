@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Page retained directory role inventory on role-only installations without
+  requiring ordinary membership history storage. Preserve source, current
+  generation and mapping scope across pages.
+
 - Read retained directory team and member attribution in bounded keyset
   pages. Bind continuation to the current source, generation and mapping;
   keep the whole-inventory API and all mutation authority unchanged.
