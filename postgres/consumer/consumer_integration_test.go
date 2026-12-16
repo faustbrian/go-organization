@@ -106,11 +106,26 @@ func dropFixtureDatabase(t testing.TB, dsn, quoted, owner string) {
 	}
 }
 
+// loopbackOnly reports whether every host pgx may try is the loopback fixture
+// on the configured port. pgx adds same-host fallbacks for some sslmodes, so
+// fallbacks are allowed only when they keep that host and port.
+func loopbackOnly(c *pgx.ConnConfig) bool {
+	if c.Host != "127.0.0.1" {
+		return false
+	}
+	for _, fallback := range c.Fallbacks {
+		if fallback.Host != "127.0.0.1" || fallback.Port != c.Port {
+			return false
+		}
+	}
+	return true
+}
+
 func consumerDatabase(t *testing.T) (context.Context, *database.Pool, *sql.DB) {
 	t.Helper()
 	dsn := os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN")
 	parsed, e := pgx.ParseConfig(dsn)
-	if dsn == "" || e != nil || parsed.Host != "127.0.0.1" {
+	if dsn == "" || e != nil || !loopbackOnly(parsed) {
 		t.Fatal("explicit task-owned loopback PostgreSQL fixture required")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
@@ -747,4 +762,24 @@ func consumerOrganizationServiceSelection(t *testing.T, pool *database.Pool, ses
 		t.Fatal(e)
 	}
 	return service
+}
+
+func TestLoopbackOnlyGuard(t *testing.T) {
+	for dsn, want := range map[string]bool{
+		"postgres://u:p@127.0.0.1:5432/x":                  true,
+		"postgres://u:p@127.0.0.1:5432/x?sslmode=prefer":   true,
+		"postgres://u:p@127.0.0.1:5432/x?sslmode=disable":  true,
+		"postgres://u:p@127.0.0.1,db.example:5432/x":       false,
+		"postgres://u:p@127.0.0.1:5432,127.0.0.1:5433/x":   false,
+		"postgres://u:p@db.example:5432/x?sslmode=disable": false,
+		"postgres://u:p@localhost:5432/x?sslmode=disable":  false,
+	} {
+		c, e := pgx.ParseConfig(dsn)
+		if e != nil {
+			t.Fatal(dsn, e)
+		}
+		if got := loopbackOnly(c); got != want {
+			t.Error(dsn, "loopbackOnly", got, "want", want)
+		}
+	}
 }
