@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Continue original SSO directory admission across an anchored, ordered chain
+  of authenticated User and team-role child effects. Preserve original freshness
+  and credentials; reject managed SCIM evidence and unrelated owner changes.
+
 - Decode nullable Directory source activity through the original privacy
   Work's supported text destination. Preserve absent, withdrawn and stale-role
   rejection semantics without expanding the kernel's scan permissions.
