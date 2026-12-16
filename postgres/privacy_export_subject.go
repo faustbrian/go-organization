@@ -53,14 +53,25 @@ func (p *PrivacyExportSubjectContributor) CapturePrivacyExportCut(ctx context.Co
 	if p == nil || ctx == nil || !validPrivacySubjectConfig(p.config) {
 		return 0, organization.ErrInvalidInput
 	}
-	tenant, subject, projection, err := w.Scope(p)
+	return capturePrivacySubjectCut(ctx, w, p, p.config, nil)
+}
+
+func capturePrivacySubjectCut(ctx context.Context, w kernel.PrivacyExportCutWork, owner kernel.PrivacyExportStagedContributor, config PrivacyExportSubjectConfig, directory *PrivacyDirectoryMembershipExportContributor) (uint64, error) {
+	tenant, subject, projection, err := w.Scope(owner)
 	if err != nil {
 		return 0, err
 	}
 	if projection.ContributorID != "organization" || projection.ProjectionID != identity.PrivacyExportStagedSubjectV1 {
 		return 0, identity.UnavailableError{}
 	}
-	catalogRows, err := w.Query(ctx, p, privacySubjectCatalogSQL)
+	if directory != nil {
+		// The kernel verifies original admission and frozen-registry instance
+		// identity, and poisons Work on denial. A descriptor match is not enough.
+		if err := w.RequireStagedCompanion(owner, directory); err != nil {
+			return 0, err
+		}
+	}
+	catalogRows, err := w.Query(ctx, owner, privacySubjectCatalogSQL)
 	if err != nil {
 		return 0, err
 	}
@@ -68,15 +79,22 @@ func (p *PrivacyExportSubjectContributor) CapturePrivacyExportCut(ctx context.Co
 	if err != nil {
 		return 0, err
 	}
-	rows, err := w.Query(ctx, p, privacySubjectSQL(catalog), string(tenant), string(subject), nil, int32(p.config.MaximumMemberships+1))
+	sql := privacySubjectSQL(catalog)
+	if directory != nil {
+		if !catalog.directory {
+			return 0, identity.UnavailableError{}
+		}
+		sql = privacySubjectSQLWithDirectoryCompanion(catalog)
+	}
+	rows, err := w.Query(ctx, owner, sql, string(tenant), string(subject), nil, int32(config.MaximumMemberships+1))
 	if err != nil {
 		return 0, err
 	}
-	position, records, err := readPrivacySubject(rows, p.config.MaximumMemberships)
+	position, records, err := readPrivacySubject(rows, config.MaximumMemberships)
 	if err != nil {
 		return 0, err
 	}
-	if _, err := encodePrivacySubject(records, p.config.MaximumBytes); err != nil {
+	if _, err := encodePrivacySubject(records, config.MaximumBytes); err != nil {
 		return 0, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -86,11 +104,15 @@ func (p *PrivacyExportSubjectContributor) CapturePrivacyExportCut(ctx context.Co
 }
 
 func (p *PrivacyExportSubjectContributor) CapturePrivacyExportFragment(ctx context.Context, w kernel.PrivacyExportFragmentWork) (kernel.PrivacyExportFragmentCapture, error) {
-	zero := kernel.PrivacyExportFragmentCapture{}
 	if p == nil || ctx == nil || !validPrivacySubjectConfig(p.config) {
-		return zero, organization.ErrInvalidInput
+		return kernel.PrivacyExportFragmentCapture{}, organization.ErrInvalidInput
 	}
-	tenant, subject, binding, err := w.Scope(p)
+	return capturePrivacySubjectFragment(ctx, w, p, p.config, nil)
+}
+
+func capturePrivacySubjectFragment(ctx context.Context, w kernel.PrivacyExportFragmentWork, owner kernel.PrivacyExportStagedContributor, config PrivacyExportSubjectConfig, directory *PrivacyDirectoryMembershipExportContributor) (kernel.PrivacyExportFragmentCapture, error) {
+	zero := kernel.PrivacyExportFragmentCapture{}
+	tenant, subject, binding, err := w.Scope(owner)
 	if err != nil {
 		return zero, err
 	}
@@ -98,7 +120,12 @@ func (p *PrivacyExportSubjectContributor) CapturePrivacyExportFragment(ctx conte
 		binding.ContractMajor != 1 || binding.ContractMinor != 0 || binding.Checkpoint.Major != 1 || binding.Checkpoint.Minor != 0 || binding.Checkpoint.Position == 0 {
 		return zero, identity.UnavailableError{}
 	}
-	catalogRows, err := w.Query(ctx, p, privacySubjectCatalogSQL)
+	if directory != nil {
+		if err := w.RequireStagedCompanion(owner, directory); err != nil {
+			return zero, err
+		}
+	}
+	catalogRows, err := w.Query(ctx, owner, privacySubjectCatalogSQL)
 	if err != nil {
 		return zero, err
 	}
@@ -106,17 +133,24 @@ func (p *PrivacyExportSubjectContributor) CapturePrivacyExportFragment(ctx conte
 	if err != nil {
 		return zero, err
 	}
+	sql := privacySubjectSQL(catalog)
+	if directory != nil {
+		if !catalog.directory {
+			return zero, identity.UnavailableError{}
+		}
+		sql = privacySubjectSQLWithDirectoryCompanion(catalog)
+	}
 	// This statement, not an earlier frontier query or the identity user lock,
 	// binds mutable shared metadata to the saved tenant visibility.
-	rows, err := w.Query(ctx, p, privacySubjectSQL(catalog), string(tenant), string(subject), strconv.FormatUint(binding.Checkpoint.Position, 10), int32(p.config.MaximumMemberships+1))
+	rows, err := w.Query(ctx, owner, sql, string(tenant), string(subject), strconv.FormatUint(binding.Checkpoint.Position, 10), int32(config.MaximumMemberships+1))
 	if err != nil {
 		return zero, err
 	}
-	position, records, err := readPrivacySubject(rows, p.config.MaximumMemberships)
+	position, records, err := readPrivacySubject(rows, config.MaximumMemberships)
 	if err != nil {
 		return zero, err
 	}
-	content, err := encodePrivacySubject(records, p.config.MaximumBytes)
+	content, err := encodePrivacySubject(records, config.MaximumBytes)
 	if err != nil {
 		return zero, err
 	}
@@ -125,7 +159,7 @@ func (p *PrivacyExportSubjectContributor) CapturePrivacyExportFragment(ctx conte
 		return zero, err
 	}
 	if len(records) != 0 {
-		if err := w.Stage(ctx, p, content); err != nil {
+		if err := w.Stage(ctx, owner, content); err != nil {
 			return zero, err
 		}
 		result.Classification = identity.PrivacyExportFragmentData
@@ -179,12 +213,19 @@ func readPrivacySubjectCatalog(rows privacySubjectRows) (privacySubjectCatalog, 
 	return result, rows.Err()
 }
 
-// Existing direct-role and retained team-membership keys are organization-first,
-// not all-state member-first. Inspect at most 65 contiguous key rows per selected
-// organization, then deny an inconclusive prefix rather than scan a large org.
-// Dense prefixes need a separately owned retained-member access path. Provider
-// and directory role keys already permit exact subject prefixes.
 func privacySubjectSQL(c privacySubjectCatalog) string {
+	return buildPrivacySubjectSQL(c, false)
+}
+
+// The staged caller must first require the exact Directory companion in the
+// original Work. Its reader owns the directory-role projection.
+func privacySubjectSQLWithDirectoryCompanion(c privacySubjectCatalog) string {
+	return buildPrivacySubjectSQL(c, true)
+}
+
+// Organization-first role and team keys require a bounded prefix. Deny an
+// inconclusive prefix rather than scanning a large organization.
+func buildPrivacySubjectSQL(c privacySubjectCatalog, directoryCompanion bool) string {
 	qualified := []string{"true"}
 	if c.direct {
 		qualified = append(qualified, `(SELECT count(*)<=64 AND count(*) FILTER(WHERE r.user_id=$2)=0 FROM (
@@ -202,7 +243,7 @@ func privacySubjectSQL(c privacySubjectCatalog) string {
  SELECT cardinality(role_ids) AS role_count FROM organization.provider_role_grants WHERE tenant_id=$1 AND organization_id=m.organization_id AND user_id=$2
  ORDER BY provider_id LIMIT 65) r)`)
 	}
-	if c.directory {
+	if c.directory && !directoryCompanion {
 		qualified = append(qualified, `NOT EXISTS(SELECT 1 FROM organization.directory_team_role_grants
  WHERE tenant_id=$1 AND organization_id=m.organization_id AND user_id=$2 LIMIT 1)`)
 	}

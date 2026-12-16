@@ -150,7 +150,7 @@ const privacyDirectoryMembershipExportSQL = `WITH installed AS MATERIALIZED (
  ORDER BY organization_id LIMIT $3::integer
 )
 SELECT m.organization_id,m.version::text,g.inspected,g.provider_id,g.connection_id,g.group_id,g.team_id,
- g.version::text,g.organization_member_version::text,g.active,r.role_id,r.grant_version::text,
+ g.version::text,g.organization_member_version::text,g.active::text,r.role_id,r.grant_version::text,
  installed.indexed
 FROM installed LEFT JOIN members m ON true
 LEFT JOIN LATERAL (
@@ -195,7 +195,9 @@ func readPrivacyDirectoryMemberships(rows privacySubjectRows, tenant identity.Te
 		var organizationID, currentMember *string
 		var inspected int32
 		var provider, connection, group, team, grant, member, role, roleGrant *string
-		var active *bool
+		// WorkRows accepts nullable text, not nullable boolean destinations.
+		// Keep SQL NULL distinct from a retained source whose active flag is false.
+		var active *string
 		var indexed bool
 		if err := rows.Scan(&organizationID, &currentMember, &inspected, &provider, &connection, &group, &team, &grant, &member, &active, &role, &roleGrant, &indexed); err != nil {
 			return nil, err
@@ -233,10 +235,13 @@ func readPrivacyDirectoryMemberships(rows privacySubjectRows, tenant identity.Te
 		if inspected == 0 || connection == nil || group == nil || team == nil || grant == nil || member == nil || active == nil || (role == nil) != (roleGrant == nil) {
 			return nil, identity.UnavailableError{}
 		}
+		if *active != "true" && *active != "false" {
+			return nil, identity.UnavailableError{}
+		}
 		record := privacyDirectoryMembershipExportRecord{scope: DirectoryTeamGrantScope{
 			TenantID: tenant, UserID: subject, OrganizationID: organization.ID(*organizationID), ProviderID: organization.ID(*provider),
 			ConnectionID: organization.ID(*connection), GroupID: organization.ID(*group), TeamID: organization.ID(*team),
-		}, currentMemberVersion: current, active: *active, roleID: role}
+		}, currentMemberVersion: current, active: *active == "true", roleID: role}
 		record.grantVersion, err = positive(*grant)
 		if err != nil {
 			return nil, err

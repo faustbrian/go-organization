@@ -1,0 +1,103 @@
+{
+  "schema_version": 2,
+  "entries": [
+    {
+      "rule_id": "tautological-test-assertion",
+      "path": "directory_organization_import_test.go",
+      "message_key": "tautological-test-assertion",
+      "source_fingerprint": "44e82f9770c34ab5383f6c887c2b0764d37790bd9aca430f5f81111e7d7917c8",
+      "count": 1
+    },
+    {
+      "rule_id": "missing-enum-switch-case",
+      "path": "execution_policy_test.go",
+      "message_key": "missing-cases",
+      "source_fingerprint": "ba425e866de6f946255d096e4a0a439a831d91bdbfba548cee2fec95ef962b25",
+      "count": 1
+    },
+    {
+      "rule_id": "missing-enum-switch-case",
+      "path": "invitation.go",
+      "message_key": "missing-cases",
+      "source_fingerprint": "852bf5949a7451e233de5176bb2829af2665be212e1634b5f258238fdc99f0de",
+      "count": 1
+    },
+    {
+      "rule_id": "unused-identifier",
+      "path": "invitation_acceptance_test.go",
+      "message_key": "unused-identifier",
+      "source_fingerprint": "a714cdc9d68aaf25741ef7ffc6a9f4fe1c20bfd757e836e89ec4a83fa284bd86",
+      "count": 1
+    },
+    {
+      "rule_id": "nil-context",
+      "path": "magiclink_read_test.go",
+      "message_key": "nil-context",
+      "source_fingerprint": "c100b7eb4848178b83f3046188f1d546b11d4064186efc0c00d724cf5fc749d0",
+      "count": 1
+    },
+    {
+      "rule_id": "nil-context",
+      "path": "mfa_organization_list_test.go",
+      "message_key": "nil-context",
+      "source_fingerprint": "995fe9ff182de178fcd1af8d3f3c902fbca0fb5b04b0ff441fb42058d86b3976",
+      "count": 1
+    },
+    {
+      "rule_id": "nil-context",
+      "path": "mfa_read_test.go",
+      "message_key": "nil-context",
+      "source_fingerprint": "56b77387391f0d62f683cf365a22b2ce7dadacc0d0cd273580b49d7e671e2303",
+      "count": 1
+    },
+    {
+      "rule_id": "nil-context",
+      "path": "mfa_team_list_test.go",
+      "message_key": "nil-context",
+      "source_fingerprint": "0a82c7a63e1662527d8479b5717c5915826d7c2d622f1617fc5dda1c0153b792",
+      "count": 1
+    },
+    {
+      "rule_id": "nil-context",
+      "path": "oauth_organization_list_test.go",
+      "message_key": "nil-context",
+      "source_fingerprint": "241c03b49b4724178f0410a6539b985f4b14b579695dca4e5292e33935c323f2",
+      "count": 1
+    },
+    {
+      "rule_id": "nil-context",
+      "path": "oauth_read_test.go",
+      "message_key": "nil-context",
+      "source_fingerprint": "68872e46db30123bc0cb43a6504830995454163000ed72516b5249b289bc08eb",
+      "count": 1
+    },
+    {
+      "rule_id": "missing-enum-switch-case",
+      "path": "organization.go",
+      "message_key": "missing-cases",
+      "source_fingerprint": "e9e6be42f1ec6f2fdad8d7f6be4d65952da1752490c95c229ebf81744ec6f799",
+      "count": 1
+    },
+    {
+      "rule_id": "nil-context",
+      "path": "otp_read_test.go",
+      "message_key": "nil-context",
+      "source_fingerprint": "9e019dd7d8cc6d30f1b6512f9379079802276b0bbd4bbced73010558e0fe55d9",
+      "count": 1
+    },
+    {
+      "rule_id": "nil-context",
+      "path": "passkey_organization_list_test.go",
+      "message_key": "nil-context",
+      "source_fingerprint": "7d2ecb25b02c1e3414adf7e649606b7ccc037fa6ef9d7d20e4c1eabd4d42dbef",
+      "count": 1
+    },
+    {
+      "rule_id": "nil-context",
+      "path": "passkey_read_test.go",
+      "message_key": "nil-context",
+      "source_fingerprint": "b80b361cfb6a85a06a047c1ed2c55f26fd7d0cafdd55e31c8e4aa7550ba93cf0",
+      "count": 1
+    }
+  ]
+}
