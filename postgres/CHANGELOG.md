@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Select a bounded organization subject export alongside its exact native
+  Directory contributor. Require both in the original staged export; keep
+  standalone organization role checks unchanged.
+
 - Add an opt-in bounded privacy projection of retained native directory team
   source memberships and exact role selections. Require tracked-user cuts and
   reject stale or inconclusive source data; leave default composition unchanged.
