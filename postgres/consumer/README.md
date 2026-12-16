@@ -81,7 +81,7 @@ assertions and cleanup are unchanged.
 
 From this directory, use the repository's pinned Go toolchain and task-owned
 disposable `GOCACHE`, `GOMODCACHE` and `GOTMPDIR`. Supply an authorized isolated
-UTF-8 PostgreSQL instance with `GOLIB_ORGANIZATION_TEST_POSTGRES_DSN`; each test
+UTF-8 PostgreSQL instance with `TEST_DATABASE_URL`; each test
 creates and removes its own database and roles. Compile all integration profiles
 with `GOWORK=off go test -tags=integration -run '^$' ./...`, and select the affected
 genuine journey with `GOWORK=off`, its existing

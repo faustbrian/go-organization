@@ -10,7 +10,6 @@ import (
 	"errors"
 	"net"
 	"net/url"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -495,7 +494,7 @@ func exerciseGenuineInvitations(t *testing.T, ctx context.Context, pool *databas
 		t.Run("expiry lost commit acknowledgment", func(t *testing.T) {
 			inv := issue("expire-lost-ack")
 			fault := new(commitResponseLoss)
-			faultPool, e := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+			faultPool, e := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 				c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 				c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 					conn, e := (&net.Dialer{}).DialContext(ctx, network, address)
@@ -786,7 +785,7 @@ func exerciseGenuineInvitations(t *testing.T, ctx context.Context, pool *databas
 		t.Run("rejection lost commit acknowledgment", func(t *testing.T) {
 			inv := issue("reject-lost-ack")
 			fault := new(commitResponseLoss)
-			faultPool, e := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+			faultPool, e := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 				c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 				c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 					conn, e := (&net.Dialer{}).DialContext(ctx, network, address)
@@ -1445,7 +1444,7 @@ func exerciseGenuineInvitations(t *testing.T, ctx context.Context, pool *databas
 		t.Run("cancel lost acknowledgment recovery", func(t *testing.T) {
 			inv := issue("invitation-cancel-lost-ack")
 			fault := new(commitResponseLoss)
-			faultPool, e := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+			faultPool, e := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 				c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 				c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 					conn, e := (&net.Dialer{}).DialContext(ctx, network, address)
@@ -1680,7 +1679,7 @@ func exerciseGenuineInvitations(t *testing.T, ctx context.Context, pool *databas
 	// service, authenticated by another actual password signin/session.
 	lost := issue("invitation-lost-ack")
 	fault := new(commitResponseLoss)
-	faultPool, e := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+	faultPool, e := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 		c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 		c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := (&net.Dialer{}).DialContext(ctx, network, address)

@@ -115,7 +115,7 @@ func (s *Service) listOrganizations(ctx context.Context, r ListOrganizationsRequ
 	if !ok || nilValue(reader) {
 		return out, ErrUnavailable
 	}
-	query := OrganizationListQuery{TenantID: r.Authentication.TenantID, ActorID: actor, After: after, MaximumRows: uint32(s.config.MaximumPerUser)}
+	query := OrganizationListQuery{TenantID: r.Authentication.TenantID, ActorID: actor, After: after, MaximumRows: uint32(s.config.MaximumPerUser)} // #nosec G115 -- the service config bounds MaximumPerUser to 1..1000.
 	entries, err := reader.ReadOrganizations(bounded, query)
 	if err != nil {
 		return out, publicError(bounded, err)
@@ -226,7 +226,7 @@ func (s *Service) organizationCursorScope(tenant identity.TenantID, actor identi
 	_, _ = h.Write([]byte("organization.list.cursor.v1\x00"))
 	for _, value := range []string{string(tenant), string(actor), s.config.PolicyID} {
 		var size [2]byte
-		binary.BigEndian.PutUint16(size[:], uint16(len(value)))
+		binary.BigEndian.PutUint16(size[:], uint16(len(value))) // #nosec G115 -- tenant, actor and policy IDs are validated identifiers far below 65535 bytes.
 		_, _ = h.Write(size[:])
 		_, _ = h.Write([]byte(value))
 	}

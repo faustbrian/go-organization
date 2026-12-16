@@ -5,7 +5,6 @@ package consumer_test
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -92,7 +91,7 @@ FROM organization.invitations i CROSS JOIN generate_series(1::bigint,20000::bigi
 		t.Fatal(err)
 	}
 	trace := new(invitationMineQueryTrace)
-	observed, err := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+	observed, err := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 		c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 		c.ConnConfig.Tracer = trace
 		return nil

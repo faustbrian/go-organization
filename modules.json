@@ -109,8 +109,8 @@
         "lint": false,
         "mutation": false,
         "race": false,
-        "security": false,
-        "tests": false
+        "security": true,
+        "tests": true
       },
       "goal_status": "in-progress",
       "goal_files": [],
@@ -253,8 +253,8 @@
         "lint": false,
         "mutation": false,
         "race": false,
-        "security": false,
-        "tests": false
+        "security": true,
+        "tests": true
       }
     },
     {
@@ -390,8 +390,8 @@
         "lint": false,
         "mutation": false,
         "race": false,
-        "security": false,
-        "tests": false
+        "security": true,
+        "tests": true
       }
     }
   ]

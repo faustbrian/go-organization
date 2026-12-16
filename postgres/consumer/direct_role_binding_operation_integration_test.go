@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"net"
-	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -535,7 +534,7 @@ func exerciseDirectRoleBindingOutcomes(t *testing.T, ctx context.Context, pool *
 			}
 			r := scenario(t, label, op)
 			fault := new(commitResponseLoss)
-			primary, err := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+			primary, err := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 				c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 				c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 					conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
@@ -625,7 +624,7 @@ func exerciseDirectRoleBindingOutcomes(t *testing.T, ctx context.Context, pool *
 				defer unblock()
 				barrier = &directRoleRevokeLookupBarrier{ready: make(chan struct{}, 2), release: release}
 				var err error
-				primary, err = database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+				primary, err = database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 					c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 					c.ConnConfig.Tracer = barrier
 					return nil

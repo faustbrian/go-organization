@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"net"
-	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -213,7 +212,7 @@ func exerciseGenuineDirectUpdates(t *testing.T, ctx context.Context, pool *datab
 		t.Run(label, func(t *testing.T) {
 			faultOrg := create(label)
 			fault := new(commitResponseLoss)
-			primary, err := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+			primary, err := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 				c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 				c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 					conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
@@ -352,7 +351,7 @@ func exerciseConcurrentDirectUpdate(t *testing.T, ctx context.Context, pool *dat
 	t.Helper()
 	release := make(chan struct{})
 	trace := &updateReadBarrier{ready: make(chan struct{}, 2), release: release}
-	primary, err := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 4, Configure: func(c *database.PoolConfig) error {
+	primary, err := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 4, Configure: func(c *database.PoolConfig) error {
 		c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 		c.ConnConfig.Tracer = trace
 		return nil

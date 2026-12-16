@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -360,7 +359,7 @@ func exerciseGenuineInvitationAcceptance(t *testing.T, ctx context.Context, pool
 	}
 	lost := issue("neutral-accept-commit-loss")
 	fault := new(commitResponseLoss)
-	faultPool, err := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+	faultPool, err := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 		c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 		c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := (&net.Dialer{}).DialContext(ctx, network, address)

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"net"
 	"net/url"
-	"os"
 	"reflect"
 	"strconv"
 	"sync"
@@ -430,7 +429,7 @@ func exerciseInvitationResendOperations(t *testing.T, f invitationResendConsumer
 		inv := f.issue("keyed-resend-lost-ack")
 		r := request(inv, "resend-lost-ack")
 		fault := new(commitResponseLoss)
-		primary, err := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+		primary, err := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 			c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 			c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 				conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
@@ -500,7 +499,7 @@ func exerciseInvitationResendOperations(t *testing.T, f invitationResendConsumer
 		inv := f.issue("keyed-resend-mapping-loss")
 		r := request(inv, "resend-mapping-loss")
 		fault := new(commitResponseLoss)
-		primary, err := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+		primary, err := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 			c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 			c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 				conn, err := (&net.Dialer{}).DialContext(ctx, network, address)

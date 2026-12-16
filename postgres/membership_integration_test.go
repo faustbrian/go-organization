@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -116,10 +115,7 @@ func newOrgFixture(t *testing.T, additions ...migrations.Source) *orgFixture {
 
 func newOrgFixtureWithIdentities(t *testing.T, tenants []identity.TenantID, users []identity.UserID, additions ...migrations.Source) *orgFixture {
 	t.Helper()
-	dsn := os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN")
-	if dsn == "" {
-		t.Fatal("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN must identify the task-owned isolated PostgreSQL fixture")
-	}
+	dsn := IntegrationDSN(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	t.Cleanup(cancel)
 	admin, e := pgx.Connect(ctx, dsn)

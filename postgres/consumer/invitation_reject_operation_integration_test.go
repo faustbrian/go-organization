@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"net"
-	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -247,7 +246,7 @@ func exerciseInvitationRejectOperations(t *testing.T, f invitationResendConsumer
 	t.Run("final commit loss recovers original", func(t *testing.T) {
 		inv := f.issue("natural-reject-commit-loss")
 		fault := new(commitResponseLoss)
-		primary, err := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+		primary, err := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 			c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 			c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 				conn, err := (&net.Dialer{}).DialContext(ctx, network, address)

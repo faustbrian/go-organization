@@ -10,7 +10,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -131,7 +130,7 @@ func (c *selectionWireConn) Read(p []byte) (int, error) {
 
 func (f *activeOrganizationFixture) selectionFaultPool(t *testing.T, fault *selectionWireFault) *database.Pool {
 	t.Helper()
-	pool, err := database.Connect(f.ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+	pool, err := database.Connect(f.ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 		c.ConnConfig.Database = f.pool.Raw().Config().ConnConfig.Database
 		if c.ConnConfig.TLSConfig != nil {
 			return errors.New("wire fixture requires explicit plaintext loopback")

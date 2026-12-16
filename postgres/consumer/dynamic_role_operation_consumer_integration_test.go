@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"net"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -508,7 +507,7 @@ func exerciseGenuineDynamicRoleOperations(t *testing.T, ctx context.Context, poo
 				}
 				selected, replacement := scenario(t, label, op, organization.RoleMember)
 				fault := new(commitResponseLoss)
-				primary, err := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+				primary, err := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 					c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 					c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 						conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
@@ -589,7 +588,7 @@ func exerciseGenuineDynamicRoleOperations(t *testing.T, ctx context.Context, poo
 					defer unblock()
 					barrier = &dynamicRoleDeleteLookupBarrier{ready: make(chan struct{}, 2), release: release}
 					var err error
-					primary, err = database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 4, Configure: func(c *database.PoolConfig) error {
+					primary, err = database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 4, Configure: func(c *database.PoolConfig) error {
 						c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 						c.ConnConfig.Tracer = barrier
 						return nil

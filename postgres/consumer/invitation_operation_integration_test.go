@@ -10,7 +10,6 @@ import (
 	"errors"
 	"net"
 	"net/url"
-	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -187,7 +186,7 @@ func exerciseGenuineInvitationOperations(t *testing.T, ctx context.Context, pool
 	// Lose acknowledgement of the real immutable mapping COMMIT, before any
 	// native preparation/journal. This is not a fabricated missing-row handle.
 	fault := new(commitResponseLoss)
-	faultPool, err := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+	faultPool, err := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 		c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 		c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
@@ -468,7 +467,7 @@ func exerciseGenuineInvitationOperations(t *testing.T, ctx context.Context, pool
 	fault.lost.Store(false)
 	fault.armed.Store(false)
 	fault.count.Store(0)
-	commitPool, err := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+	commitPool, err := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 		c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 		c.ConnConfig.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
 			if notice.Message == "controlled original invitation commit armed" {

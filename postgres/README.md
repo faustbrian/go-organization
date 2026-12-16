@@ -1913,7 +1913,7 @@ the same actor can still recover the exact original command binding.
 
 ## Verification and release
 
-The `integration` suite requires `GOLIB_ORGANIZATION_TEST_POSTGRES_DSN` identifying
+The `integration` suite requires `TEST_DATABASE_URL` identifying
 an isolated **task-owned cluster**, not a shared fixture: native audit roles are
 cluster-wide. It creates/drops one exact database and audit roles. Real native
 owners exercise rollback, contention and lost successful PostgreSQL COMMIT

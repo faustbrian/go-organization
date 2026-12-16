@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"net"
-	"os"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -281,7 +280,7 @@ func exerciseGenuineDirectMemberRoles(t *testing.T, ctx context.Context, pool *d
 		t.Helper()
 		release := make(chan struct{})
 		trace := &updateReadBarrier{ready: make(chan struct{}, 2), release: release}
-		primary, err := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 4, Configure: func(c *database.PoolConfig) error {
+		primary, err := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 4, Configure: func(c *database.PoolConfig) error {
 			c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 			c.ConnConfig.Tracer = trace
 			return nil
@@ -394,7 +393,7 @@ func exerciseGenuineDirectMemberRoles(t *testing.T, ctx context.Context, pool *d
 		t.Run(label, func(t *testing.T) {
 			faultOrg := create("keyed-role-" + label)
 			fault := new(commitResponseLoss)
-			primary, err := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+			primary, err := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 				c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 				c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 					conn, err := (&net.Dialer{}).DialContext(ctx, network, address)

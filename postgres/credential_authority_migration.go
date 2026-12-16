@@ -35,6 +35,7 @@ func (s CredentialAuthorityMigrationSource) Load(ctx context.Context) ([]migrati
 // The row owns its credential epoch so pre-extension lifecycle writers cannot
 // archive and restore an independent key back into validity (SI-02). Policy and
 // membership writers retain their existing aggregate version ownership.
+// #nosec G101 -- migration SQL that names the credential_version column, not a credential.
 const credentialAuthoritySQL = `ALTER TABLE organization.organizations
  ADD COLUMN credential_version identity.version NOT NULL DEFAULT 1;
 CREATE FUNCTION organization.enforce_credential_epoch_transition() RETURNS trigger

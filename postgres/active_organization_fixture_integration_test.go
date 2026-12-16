@@ -16,7 +16,6 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -387,7 +386,7 @@ func (hibpTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func consumerDatabase(t *testing.T) (context.Context, *database.Pool, *sql.DB) {
 	t.Helper()
-	dsn := os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN")
+	dsn := IntegrationDSN(t)
 	parsed, e := pgx.ParseConfig(dsn)
 	if dsn == "" || e != nil || parsed.Host != "127.0.0.1" {
 		t.Fatal("explicit task-owned loopback PostgreSQL fixture required")

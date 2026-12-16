@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"net"
 	"net/url"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -468,7 +467,7 @@ func exerciseInvitationResend(t *testing.T, f invitationResendConsumer) {
 	t.Run("lost final commit response recovers original only", func(t *testing.T) {
 		inv := f.issue("resend-lost-ack")
 		fault := new(commitResponseLoss)
-		primary, err := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+		primary, err := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 			c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 			c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 				conn, err := (&net.Dialer{}).DialContext(ctx, network, address)

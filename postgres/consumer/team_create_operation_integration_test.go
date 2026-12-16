@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"net"
-	"os"
 	"reflect"
 	"sync"
 	"testing"
@@ -254,7 +253,7 @@ func exerciseGenuineCreateTeams(t *testing.T, ctx context.Context, pool *databas
 		t.Run(label, func(t *testing.T) {
 			bad := request(createOrg(label), 1, label)
 			fault := new(commitResponseLoss)
-			primary, err := database.Connect(ctx, database.Config{DSN: os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+			primary, err := database.Connect(ctx, database.Config{DSN: IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 				c.ConnConfig.Database = pool.Raw().Config().ConnConfig.Database
 				c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 					conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
