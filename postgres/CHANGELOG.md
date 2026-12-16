@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add opt-in staged export of native organization metadata and retained
+  static memberships at the saved tenant cut. Refuse stale or unqualified
+  cuts and keep metadata reads bounded by the selected subject.
+
 - Add optional native visibility tracking for organization metadata and
   retained static memberships. Advance the tenant cut transactionally
   without enabling or installing an export reader.
