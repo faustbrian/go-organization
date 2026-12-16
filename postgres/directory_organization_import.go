@@ -358,13 +358,14 @@ func (p *Contributor) decodeDirectoryImport(s identity.FeatureCommandSpec) (nati
 		return fail()
 	}
 	until, err := time.Parse(time.RFC3339Nano, t("import-until"))
-	if err != nil || until.IsZero() || n("import-workload-version") == 0 || n("import-source-state") > 2 {
+	sourceState := n("import-source-state")
+	if err != nil || until.IsZero() || n("import-workload-version") == 0 || sourceState > 2 {
 		return fail()
 	}
 	b := s.Binding
 	snapshot := organization.DirectoryOrganizationImportSnapshot{TenantID: b.TenantID, SourceID: c.SourceID,
 		ExternalID: organization.DirectoryExternalID(t("import-external")), OrganizationID: organization.ID(b.RecordID),
-		SourceVersion: n("import-source-version"), State: organization.DirectoryOrganizationSourceState(n("import-source-state"))} // #nosec G115 -- the check above rejects an import-source-state above 2.
+		SourceVersion: n("import-source-version"), State: organization.DirectoryOrganizationSourceState(sourceState)}
 	if snapshot.Validate() != nil {
 		return fail()
 	}

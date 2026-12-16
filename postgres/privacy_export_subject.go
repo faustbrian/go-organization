@@ -86,7 +86,7 @@ func capturePrivacySubjectCut(ctx context.Context, w kernel.PrivacyExportCutWork
 		}
 		sql = privacySubjectSQLWithDirectoryCompanion(catalog)
 	}
-	rows, err := w.Query(ctx, owner, sql, string(tenant), string(subject), nil, int32(config.MaximumMemberships+1)) // #nosec G115 -- configuration validation bounds MaximumMemberships to 1..4096.
+	rows, err := w.Query(ctx, owner, sql, string(tenant), string(subject), nil, int64(config.MaximumMemberships)+1)
 	if err != nil {
 		return 0, err
 	}
@@ -142,7 +142,7 @@ func capturePrivacySubjectFragment(ctx context.Context, w kernel.PrivacyExportFr
 	}
 	// This statement, not an earlier frontier query or the identity user lock,
 	// binds mutable shared metadata to the saved tenant visibility.
-	rows, err := w.Query(ctx, owner, sql, string(tenant), string(subject), strconv.FormatUint(binding.Checkpoint.Position, 10), int32(config.MaximumMemberships+1)) // #nosec G115 -- configuration validation bounds MaximumMemberships to 1..4096.
+	rows, err := w.Query(ctx, owner, sql, string(tenant), string(subject), strconv.FormatUint(binding.Checkpoint.Position, 10), int64(config.MaximumMemberships)+1)
 	if err != nil {
 		return zero, err
 	}
@@ -298,7 +298,7 @@ func readPrivacySubject(rows privacySubjectRows, maximum uint32) (uint64, []priv
 			seenEmpty = true
 			continue
 		}
-		if seenEmpty || uint32(len(records)) >= maximum || name == nil || slug == nil || lifecycle == nil || role == nil || state == nil || // #nosec G115 -- this check stops records growing past maximum, a uint32, so its length always fits.
+		if seenEmpty || len(records) >= int(maximum) || name == nil || slug == nil || lifecycle == nil || role == nil || state == nil ||
 			len(records) != 0 && records[len(records)-1].id >= *id {
 			return 0, nil, identity.UnavailableError{}
 		}

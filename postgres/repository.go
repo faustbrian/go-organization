@@ -147,7 +147,7 @@ WHERE o.tenant_id=$1 AND o.organization_id=$2 AND a.user_id=$3 AND o.state='acti
 		}
 	}
 	if q.Operation == organization.ListMembers {
-		rows, err := r.pool.Raw().Query(bounded, `SELECT user_id,role,version::text,authorization_version::text FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND state='active' AND user_id>$3 COLLATE "C" ORDER BY user_id COLLATE "C" LIMIT $4`, string(q.TenantID), string(q.OrganizationID), string(q.Cursor), int32(q.Limit+1)) // #nosec G115 -- ListMembers validation above bounds Limit to 1..100.
+		rows, err := r.pool.Raw().Query(bounded, `SELECT user_id,role,version::text,authorization_version::text FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND state='active' AND user_id>$3 COLLATE "C" ORDER BY user_id COLLATE "C" LIMIT $4`, string(q.TenantID), string(q.OrganizationID), string(q.Cursor), int64(q.Limit)+1)
 		if err != nil {
 			return organization.View{}, storageError(bounded, err)
 		}
