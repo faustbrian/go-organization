@@ -78,6 +78,34 @@ func (hibpTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/plain"}}, Body: io.NopCloser(strings.NewReader(strings.Repeat("0", 35) + ":0\r\n")), Request: r}, nil
 }
 
+// dropFixtureDatabase removes a fixture database and the cluster-wide go-audit
+// roles its migrations created. It opens its own connection with a fresh
+// timeout, so a failed test's expired context or broken connection cannot stop
+// it. FORCE terminates sessions the test left behind, such as a pool whose
+// shutdown timed out; without it the drop fails, the roles stay referenced and
+// every later fixture refuses to start. The roles are dropped even when the
+// database drop fails. The fixture refuses to start while any of these roles
+// exists, so each one found here was created by this fixture.
+func dropFixtureDatabase(t testing.TB, dsn, quoted, owner string) {
+	t.Helper()
+	ctx, stop := context.WithTimeout(context.Background(), 15*time.Second)
+	defer stop()
+	admin, e := pgx.Connect(ctx, dsn)
+	if e != nil {
+		t.Error(owner+" database cleanup could not connect", e)
+		return
+	}
+	defer func() { _ = admin.Close(context.Background()) }()
+	if _, e := admin.Exec(ctx, "DROP DATABASE IF EXISTS "+quoted+" WITH (FORCE)"); e != nil {
+		t.Error(owner+" database cleanup failed", e)
+	}
+	for _, role := range []string{"audit_writer", "audit_reader", "audit_retention"} {
+		if _, e := admin.Exec(ctx, "DROP ROLE IF EXISTS "+pgx.Identifier{role}.Sanitize()); e != nil {
+			t.Error(owner+" audit role cleanup failed", e)
+		}
+	}
+}
+
 func consumerDatabase(t *testing.T) (context.Context, *database.Pool, *sql.DB) {
 	t.Helper()
 	dsn := os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN")
@@ -102,20 +130,12 @@ func consumerDatabase(t *testing.T) (context.Context, *database.Pool, *sql.DB) {
 	}
 	name := "organization_consumer_" + string(id)
 	quoted := pgx.Identifier{name}.Sanitize()
-	if _, e = admin.Exec(ctx, "CREATE DATABASE "+quoted); e != nil {
+	_, e = admin.Exec(ctx, "CREATE DATABASE "+quoted)
+	_ = admin.Close(ctx)
+	if e != nil {
 		t.Fatal("consumer database creation failed")
 	}
-	t.Cleanup(func() {
-		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
-		defer stop()
-		if _, e := admin.Exec(cleanup, "DROP DATABASE "+quoted); e != nil {
-			t.Error("consumer database cleanup failed")
-		}
-		if _, e := admin.Exec(cleanup, "DROP ROLE IF EXISTS audit_writer,audit_reader,audit_retention"); e != nil {
-			t.Error("consumer audit-role cleanup failed")
-		}
-		_ = admin.Close(cleanup)
-	})
+	t.Cleanup(func() { dropFixtureDatabase(t, dsn, quoted, "consumer") })
 	parsed.Database = name
 	parsed.RuntimeParams["search_path"] = "public"
 	db := stdlib.OpenDB(*parsed)

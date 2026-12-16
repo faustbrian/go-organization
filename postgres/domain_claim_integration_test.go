@@ -56,7 +56,9 @@ func domainRead(f *orgFixture, tenant, claim string) organization.DomainClaimRea
 // Delay only the final claim read, after mutation has staged every protected
 // effect. The original native observation starts during preparation and has an
 // exclusive lifetime of at most 20s (session/postgres primarySessionReader).
-// Neither an observation nor the production execution timeout is renewed here.
+// The observation is never renewed. The fixture's execution timeouts are test
+// configuration; this test raises them to the production maximum of 5s so the
+// steps before the final read get a wider window under CPU contention.
 type domainCommitExpiryTrace struct {
 	ctx           context.Context
 	before, after time.Time
@@ -92,6 +94,14 @@ func (w domainCommitExpiryWriter) Write(frame []byte) (int, error) {
 	return w.Writer.Write(frame)
 }
 
+// Execution starts at after+16s, so its deadline (start+budget) lands about
+// 1s after the final read's release at after+20.02s, as before, while the
+// steps before the final read get until before+20s: at least 3.5s, not 1.5s.
+const (
+	domainExpiryExecutionBudget = 5 * time.Second
+	domainExpiryExecutionStart  = 16 * time.Second
+)
+
 func TestDomainClaimFinalReadCannotOutliveOriginalAdmission(t *testing.T) {
 	for _, op := range []organization.Operation{organization.ReserveDomain, organization.WithdrawDomain} {
 		t.Run(string(op), func(t *testing.T) {
@@ -124,6 +134,7 @@ func TestDomainClaimFinalReadCannotOutliveOriginalAdmission(t *testing.T) {
 			})
 			observed := *f
 			observed.pool = pool
+			observed.executionBudget = domainExpiryExecutionBudget
 			observed.compose(t)
 			trace.before = time.Now()
 			var p organizationpg.PreparedCommand
@@ -136,9 +147,10 @@ func TestDomainClaimFinalReadCannotOutliveOriginalAdmission(t *testing.T) {
 			if e != nil || trace.after.Sub(trace.before) > 500*time.Millisecond {
 				t.Fatal("preparation must leave a bounded execution window", e)
 			}
-			// Age the exact prepared command outside its execution budget, then
-			// cross its original observation expiry inside the final read only.
-			timer := time.NewTimer(time.Until(trace.before.Add(18500 * time.Millisecond)))
+			// Age the exact prepared command so that its execution deadline falls
+			// after the final read is released at after+20.02s, then cross its
+			// original observation expiry inside the final read only.
+			timer := time.NewTimer(time.Until(trace.after.Add(domainExpiryExecutionStart)))
 			defer timer.Stop()
 			select {
 			case <-f.ctx.Done():

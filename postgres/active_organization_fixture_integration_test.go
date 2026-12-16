@@ -409,20 +409,12 @@ func consumerDatabase(t *testing.T) (context.Context, *database.Pool, *sql.DB) {
 	}
 	name := "organization_consumer_" + string(id)
 	quoted := pgx.Identifier{name}.Sanitize()
-	if _, e = admin.Exec(ctx, "CREATE DATABASE "+quoted); e != nil {
+	_, e = admin.Exec(ctx, "CREATE DATABASE "+quoted)
+	_ = admin.Close(ctx)
+	if e != nil {
 		t.Fatal("consumer database creation failed")
 	}
-	t.Cleanup(func() {
-		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
-		defer stop()
-		if _, e := admin.Exec(cleanup, "DROP DATABASE "+quoted); e != nil {
-			t.Error("consumer database cleanup failed")
-		}
-		if _, e := admin.Exec(cleanup, "DROP ROLE IF EXISTS audit_writer,audit_reader,audit_retention"); e != nil {
-			t.Error("consumer audit-role cleanup failed")
-		}
-		_ = admin.Close(cleanup)
-	})
+	t.Cleanup(func() { dropFixtureDatabase(t, dsn, quoted, "consumer") })
 	parsed.Database = name
 	parsed.RuntimeParams["search_path"] = "public"
 	db := stdlib.OpenDB(*parsed)

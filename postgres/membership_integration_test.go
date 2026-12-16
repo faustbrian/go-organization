@@ -82,6 +82,9 @@ type orgFixture struct {
 	archivePrimary, restorePrimary *passwordpg.ActionPrimarySource
 	directoryImport                organizationpg.DirectoryOrganizationImportConfig
 	directoryImportDenyCreate      *atomic.Bool
+	// executionBudget, when set, replaces the fixture's default coordinator
+	// and core execution timeouts. It is test configuration only.
+	executionBudget time.Duration
 }
 
 func migrationBundle(t *testing.T, version migrations.Version, name string, files fs.FS, prefix string) migrations.Migration {
@@ -114,6 +117,34 @@ func newOrgFixture(t *testing.T, additions ...migrations.Source) *orgFixture {
 	return newOrgFixtureWithIdentities(t, nil, nil, additions...)
 }
 
+// dropFixtureDatabase removes a fixture database and the cluster-wide go-audit
+// roles its migrations created. It opens its own connection with a fresh
+// timeout, so a failed test's expired context or broken connection cannot stop
+// it. FORCE terminates sessions the test left behind, such as a pool whose
+// shutdown timed out; without it the drop fails, the roles stay referenced and
+// every later fixture refuses to start. The roles are dropped even when the
+// database drop fails. The fixture refuses to start while any of these roles
+// exists, so each one found here was created by this fixture.
+func dropFixtureDatabase(t testing.TB, dsn, quoted, owner string) {
+	t.Helper()
+	ctx, stop := context.WithTimeout(context.Background(), 15*time.Second)
+	defer stop()
+	admin, e := pgx.Connect(ctx, dsn)
+	if e != nil {
+		t.Error(owner+" database cleanup could not connect", e)
+		return
+	}
+	defer func() { _ = admin.Close(context.Background()) }()
+	if _, e := admin.Exec(ctx, "DROP DATABASE IF EXISTS "+quoted+" WITH (FORCE)"); e != nil {
+		t.Error(owner+" database cleanup failed", e)
+	}
+	for _, role := range []string{"audit_writer", "audit_reader", "audit_retention"} {
+		if _, e := admin.Exec(ctx, "DROP ROLE IF EXISTS "+pgx.Identifier{role}.Sanitize()); e != nil {
+			t.Error(owner+" audit role cleanup failed", e)
+		}
+	}
+}
+
 func newOrgFixtureWithIdentities(t *testing.T, tenants []identity.TenantID, users []identity.UserID, additions ...migrations.Source) *orgFixture {
 	t.Helper()
 	dsn := os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN")
@@ -137,24 +168,12 @@ func newOrgFixtureWithIdentities(t *testing.T, tenants []identity.TenantID, user
 	}
 	name := "organization_test_" + strings.ReplaceAll(string(id), "-", "_")
 	quoted := pgx.Identifier{name}.Sanitize()
-	if _, e = admin.Exec(ctx, "CREATE DATABASE "+quoted); e != nil {
+	_, e = admin.Exec(ctx, "CREATE DATABASE "+quoted)
+	_ = admin.Close(ctx)
+	if e != nil {
 		t.Fatal("isolated database creation failed")
 	}
-	t.Cleanup(func() {
-		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
-		defer stop()
-		if _, e := admin.Exec(cleanup, "DROP DATABASE "+quoted); e != nil {
-			t.Error("owned database cleanup failed")
-		}
-		// The fixture requires a task-owned cluster: audit's fixed roles are
-		// cluster-wide, so remove them only after this fixture database is gone.
-		for _, role := range []string{"audit_writer", "audit_reader", "audit_retention"} {
-			if _, e := admin.Exec(cleanup, "DROP ROLE "+pgx.Identifier{role}.Sanitize()); e != nil {
-				t.Error("owned audit role cleanup failed")
-			}
-		}
-		_ = admin.Close(cleanup)
-	})
+	t.Cleanup(func() { dropFixtureDatabase(t, dsn, quoted, "owned") })
 	config, e := pgx.ParseConfig(dsn)
 	if e != nil {
 		t.Fatal("invalid isolated DSN")
@@ -278,11 +297,15 @@ func (f *orgFixture) composeWithTenantLimit(t *testing.T, maximum uint64) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	coordinator, e := kernel.NewCoordinator(pool, registry, kernel.CoordinatorConfig{MaximumDuration: 3 * time.Second, LeaseDuration: time.Minute, CurrentFingerprintKeyVersion: 1, RetainedFingerprintKeys: map[uint32][32]byte{1: {0x45}}, QueryPolicy: &kernel.CommandQueryPolicy{Authorization: fixturePolicy{}, Clock: clock.System{}, PolicyVersion: 1}})
+	coordinatorBudget, coreBudget := 3*time.Second, 4*time.Second
+	if f.executionBudget > 0 {
+		coordinatorBudget, coreBudget = f.executionBudget, f.executionBudget
+	}
+	coordinator, e := kernel.NewCoordinator(pool, registry, kernel.CoordinatorConfig{MaximumDuration: coordinatorBudget, LeaseDuration: time.Minute, CurrentFingerprintKeyVersion: 1, RetainedFingerprintKeys: map[uint32][32]byte{1: {0x45}}, QueryPolicy: &kernel.CommandQueryPolicy{Authorization: fixturePolicy{}, Clock: clock.System{}, PolicyVersion: 1}})
 	if e != nil {
 		t.Fatal(e)
 	}
-	f.configuration = organizationpg.ServiceConfig{Core: organization.Config{Clock: clock.System{}, MaximumDuration: 4 * time.Second, PolicyID: "organization", PolicyVersion: 1, MaximumMembers: 100, MaximumPerUser: 100, MaximumPerTenant: maximum, ValidateCanonicalID: func(_ context.Context, id organization.ID) error {
+	f.configuration = organizationpg.ServiceConfig{Core: organization.Config{Clock: clock.System{}, MaximumDuration: coreBudget, PolicyID: "organization", PolicyVersion: 1, MaximumMembers: 100, MaximumPerUser: 100, MaximumPerTenant: maximum, ValidateCanonicalID: func(_ context.Context, id organization.ID) error {
 		if id == "" {
 			return errors.New("invalid")
 		}
