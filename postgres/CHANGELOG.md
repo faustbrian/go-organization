@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add an opt-in bounded privacy projection of retained native directory team
+  source memberships and exact role selections. Require tracked-user cuts and
+  reject stale or inconclusive source data; leave default composition unchanged.
+
 - Add opt-in staged export of native organization metadata and retained
   static memberships at the saved tenant cut. Refuse stale or unqualified
   cuts and keep metadata reads bounded by the selected subject.
