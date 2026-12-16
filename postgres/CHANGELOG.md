@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Export and restore bounded, versioned member-inventory continuations through
+  trusted sealed generation custody. Require the exact source scope and parent
+  key; reject missing checkpoint state without changing pager or grant authority.
+
 - Continue original SSO directory admission across an anchored, ordered chain
   of authenticated User and team-role child effects. Preserve original freshness
   and credentials; reject managed SCIM evidence and unrelated owner changes.
