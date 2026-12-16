@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add optional native visibility tracking for organization metadata and
+  retained static memberships. Advance the tenant cut transactionally
+  without enabling or installing an export reader.
+
 - Add an optional concurrent PostgreSQL index for all retained organization
   memberships by tenant and user. Existing readers and migration history remain
   unchanged.
