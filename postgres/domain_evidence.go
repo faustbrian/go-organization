@@ -334,7 +334,7 @@ func (p *Contributor) mutateDomainEvidence(ctx context.Context, w kernel.Work, c
 	if err = one(rows, err, &count); err != nil {
 		return err
 	}
-	if count != int64(proof.ProofVersion-1) {
+	if count < 0 || uint64(count) != proof.ProofVersion-1 {
 		return identity.ConflictError{}
 	}
 	if proof.Revoked {

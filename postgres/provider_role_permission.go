@@ -26,7 +26,7 @@ func NewRepositoryWithProviderRoleGrants(pool *database.Pool, config Config) (*R
 
 func (r *Repository) queryProviderRolePermissions(ctx context.Context, q organization.Query, v organization.View, directoryRoles []string) (pgx.Rows, error) {
 	query := effectiveProviderRolesSQL
-	args := []any{string(q.TenantID), string(q.OrganizationID), q.RoleCursor, int32(q.Limit + 1), string(q.ActorID),
+	args := []any{string(q.TenantID), string(q.OrganizationID), q.RoleCursor, int32(q.Limit + 1), string(q.ActorID), // #nosec G115 -- its only caller runs after dynamic-role list validation bounds Limit to 1..100.
 		strconv.FormatUint(v.Organization.Version, 10), strconv.FormatUint(v.Actor.Version, 10), strconv.FormatUint(v.Actor.AuthorizationVersion, 10)}
 	if q.IncludeTeamRoles {
 		query = effectiveProviderTeamRolesSQL

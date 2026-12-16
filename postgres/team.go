@@ -175,7 +175,7 @@ func (r *Repository) readTeams(ctx context.Context, q organization.Query, v orga
 		if !allowed {
 			return organization.View{}, organization.ErrForbidden
 		}
-		rows, e := r.pool.Raw().Query(ctx, `SELECT tm.user_id,tm.version::text,tm.organization_member_version::text FROM organization.team_memberships tm JOIN organization.memberships m USING(tenant_id,organization_id,user_id) WHERE tm.tenant_id=$1 AND tm.organization_id=$2 AND tm.team_id=$3 AND tm.state='active' AND m.state='active' AND tm.organization_member_version=m.version AND tm.user_id>$4 COLLATE "C" ORDER BY tm.user_id COLLATE "C" LIMIT $5`, string(q.TenantID), string(q.OrganizationID), string(q.TeamID), q.TeamCursor, int32(q.Limit+1))
+		rows, e := r.pool.Raw().Query(ctx, `SELECT tm.user_id,tm.version::text,tm.organization_member_version::text FROM organization.team_memberships tm JOIN organization.memberships m USING(tenant_id,organization_id,user_id) WHERE tm.tenant_id=$1 AND tm.organization_id=$2 AND tm.team_id=$3 AND tm.state='active' AND m.state='active' AND tm.organization_member_version=m.version AND tm.user_id>$4 COLLATE "C" ORDER BY tm.user_id COLLATE "C" LIMIT $5`, string(q.TenantID), string(q.OrganizationID), string(q.TeamID), q.TeamCursor, int32(q.Limit+1)) // #nosec G115 -- team list validation bounds Limit to 1..100.
 		if e != nil {
 			return organization.View{}, storageError(ctx, e)
 		}
@@ -203,7 +203,7 @@ func (r *Repository) readTeams(ctx context.Context, q organization.Query, v orga
 		}
 		return v, nil
 	}
-	rows, e := r.pool.Raw().Query(ctx, `SELECT t.team_id,t.name,t.version::text FROM organization.teams t WHERE t.tenant_id=$1 AND t.organization_id=$2 AND t.team_id>$3 COLLATE "C" AND ($4 OR EXISTS(SELECT 1 FROM organization.team_memberships tm JOIN organization.memberships m USING(tenant_id,organization_id,user_id) WHERE tm.tenant_id=t.tenant_id AND tm.organization_id=t.organization_id AND tm.team_id=t.team_id AND tm.user_id=$5 AND tm.state='active' AND m.state='active' AND tm.organization_member_version=m.version)) ORDER BY t.team_id COLLATE "C" LIMIT $6`, string(q.TenantID), string(q.OrganizationID), q.TeamCursor, q.Operation == organization.ListTeams, string(q.ActorID), int32(q.Limit+1))
+	rows, e := r.pool.Raw().Query(ctx, `SELECT t.team_id,t.name,t.version::text FROM organization.teams t WHERE t.tenant_id=$1 AND t.organization_id=$2 AND t.team_id>$3 COLLATE "C" AND ($4 OR EXISTS(SELECT 1 FROM organization.team_memberships tm JOIN organization.memberships m USING(tenant_id,organization_id,user_id) WHERE tm.tenant_id=t.tenant_id AND tm.organization_id=t.organization_id AND tm.team_id=t.team_id AND tm.user_id=$5 AND tm.state='active' AND m.state='active' AND tm.organization_member_version=m.version)) ORDER BY t.team_id COLLATE "C" LIMIT $6`, string(q.TenantID), string(q.OrganizationID), q.TeamCursor, q.Operation == organization.ListTeams, string(q.ActorID), int32(q.Limit+1)) // #nosec G115 -- team list validation bounds Limit to 1..100.
 	if e != nil {
 		return organization.View{}, storageError(ctx, e)
 	}

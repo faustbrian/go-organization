@@ -364,7 +364,7 @@ func (p *Contributor) decodeDirectoryImport(s identity.FeatureCommandSpec) (nati
 	b := s.Binding
 	snapshot := organization.DirectoryOrganizationImportSnapshot{TenantID: b.TenantID, SourceID: c.SourceID,
 		ExternalID: organization.DirectoryExternalID(t("import-external")), OrganizationID: organization.ID(b.RecordID),
-		SourceVersion: n("import-source-version"), State: organization.DirectoryOrganizationSourceState(n("import-source-state"))}
+		SourceVersion: n("import-source-version"), State: organization.DirectoryOrganizationSourceState(n("import-source-state"))} // #nosec G115 -- the check above rejects an import-source-state above 2.
 	if snapshot.Validate() != nil {
 		return fail()
 	}

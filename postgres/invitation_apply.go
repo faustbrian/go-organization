@@ -312,7 +312,7 @@ func (p *invitationPhase) accept(ctx context.Context, w kernel.Work, members int
 	if user != string(b.UserID) || identifier != string(i.RecipientIdentifierID) || identifierVersion != strconv.FormatUint(i.RecipientIdentifierVersion, 10) || role != "member" || creator != string(i.CreatedBy) || !expires.Equal(i.ExpiresAt) || len(envelope) != 32 || subtle.ConstantTimeCompare(envelope, p.envelope[:]) != 1 || replayVersion == nil || *replayVersion != int64(p.replayVersion) {
 		return identity.ForbiddenError{}
 	}
-	if uint64(members) >= x.MaximumMembers {
+	if members < 0 || uint64(members) >= x.MaximumMembers {
 		return identity.ForbiddenError{}
 	}
 	var memberOf int64

@@ -238,7 +238,7 @@ func retireSSOProviderRolePage(ctx context.Context, w kernel.Work, s SSOProvider
 	if n != 1 {
 		return zero, identity.ConflictError{}
 	}
-	return SSOProviderDeletionRoleRetirementResult{Revision: s.ExpectedRevision + 1, Retired: uint16(len(users)), Exhausted: exhausted}, nil
+	return SSOProviderDeletionRoleRetirementResult{Revision: s.ExpectedRevision + 1, Retired: uint16(len(users)), Exhausted: exhausted}, nil // #nosec G115 -- the retirement query reads at most 64 users.
 }
 
 const lockSSOProviderRoleRetirementSourceSQL = `SELECT generation::text,mapping_version::text

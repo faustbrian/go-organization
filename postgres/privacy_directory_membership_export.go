@@ -82,7 +82,7 @@ func (p *PrivacyDirectoryMembershipExportContributor) CapturePrivacyExportCut(ct
 		return 0, err
 	}
 	rows, err := w.Query(ctx, p, privacyDirectoryMembershipExportSQL, string(tenant), string(subject),
-		int32(p.config.MaximumOrganizations+1), int32(p.config.MaximumSourceKeysPerOrganization+1))
+		int32(p.config.MaximumOrganizations+1), int32(p.config.MaximumSourceKeysPerOrganization+1)) // #nosec G115 -- configuration validation bounds MaximumOrganizations to 1..4096 and MaximumSourceKeysPerOrganization to 1..128.
 	if err != nil {
 		return 0, err
 	}
@@ -113,7 +113,7 @@ func (p *PrivacyDirectoryMembershipExportContributor) CapturePrivacyExportFragme
 		return zero, err
 	}
 	rows, err := w.Query(ctx, p, privacyDirectoryMembershipExportSQL, string(tenant), string(subject),
-		int32(p.config.MaximumOrganizations+1), int32(p.config.MaximumSourceKeysPerOrganization+1))
+		int32(p.config.MaximumOrganizations+1), int32(p.config.MaximumSourceKeysPerOrganization+1)) // #nosec G115 -- configuration validation bounds MaximumOrganizations to 1..4096 and MaximumSourceKeysPerOrganization to 1..128.
 	if err != nil {
 		return zero, err
 	}

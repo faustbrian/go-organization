@@ -365,7 +365,7 @@ func lockMembershipTenant(ctx context.Context, w kernel.Work, tenant identity.Te
 }
 
 func requireMembershipCapacity(ctx context.Context, w kernel.Work, tenant identity.TenantID, user identity.UserID, members int64, maximumMembers, maximumPerUser uint64) error {
-	if uint64(members) >= maximumMembers {
+	if members < 0 || uint64(members) >= maximumMembers {
 		return identity.ForbiddenError{}
 	}
 	var memberOf int64
