@@ -230,7 +230,7 @@ func (s *Service) organizationCursorScope(tenant identity.TenantID, actor identi
 	_, _ = h.Write([]byte("organization.list.cursor.v1\x00"))
 	for _, value := range []string{string(tenant), string(actor), s.config.PolicyID} {
 		var size [2]byte
-		binary.BigEndian.PutUint16(size[:], uint16(len(value)))
+		binary.BigEndian.PutUint16(size[:], uint16(len(value))) // #nosec G115 -- NewService checks PolicyID with safeID (at most 128 bytes), and tenant and actor are identifiers from the validated authentication, far below 65535 bytes.
 		_, _ = h.Write(size[:])
 		_, _ = h.Write([]byte(value))
 	}
