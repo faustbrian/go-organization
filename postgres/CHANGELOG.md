@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Decode nullable Directory source activity through the original privacy
+  Work's supported text destination. Preserve absent, withdrawn and stale-role
+  rejection semantics without expanding the kernel's scan permissions.
+
 - Select a bounded organization subject export alongside its exact native
   Directory contributor. Require both in the original staged export; keep
   standalone organization role checks unchanged.
