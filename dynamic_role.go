@@ -442,7 +442,11 @@ func (s *Service) CheckPermission(ctx context.Context, r PermissionCheckRequest)
 	if e != nil {
 		return out, e
 	}
-	q := Query{Operation: CheckPermission, TenantID: r.Authentication.TenantID, ActorID: actor, OrganizationID: r.OrganizationID, Limit: uint32(s.config.DynamicRoles.MaximumRoles), IncludeTeamRoles: s.config.DynamicRoles.TeamBindingsVersion == 1} // #nosec G115 -- Validate bounds MaximumRoles to 1..100.
+	maximumRoles := s.config.DynamicRoles.MaximumRoles
+	if maximumRoles < 1 || maximumRoles > 100 {
+		return out, ErrUnavailable
+	}
+	q := Query{Operation: CheckPermission, TenantID: r.Authentication.TenantID, ActorID: actor, OrganizationID: r.OrganizationID, Limit: uint32(maximumRoles), IncludeTeamRoles: s.config.DynamicRoles.TeamBindingsVersion == 1}
 	v, e := s.repository.Read(bounded, q)
 	if e != nil {
 		return out, publicError(bounded, e)
@@ -457,7 +461,7 @@ func (s *Service) CheckPermission(ctx context.Context, r PermissionCheckRequest)
 	if e != nil {
 		return out, e
 	}
-	if len(fresh.DynamicRoles) > int(s.config.DynamicRoles.MaximumRoles) { // #nosec G115 -- Validate bounds MaximumRoles to 1..100.
+	if len(fresh.DynamicRoles) > int(maximumRoles) {
 		return out, ErrForbidden
 	}
 	for _, role := range fresh.DynamicRoles {
@@ -481,7 +485,7 @@ func (s *Service) CheckPermission(ctx context.Context, r PermissionCheckRequest)
 }
 
 func evaluateRoles(ctx context.Context, c DynamicRoleConfig, roles []DynamicRole, request authorization.Request, version uint64) (authorization.Decision, error) {
-	if c.Validate() != nil || c.Version == 0 || len(roles) > int(c.MaximumRoles) { // #nosec G115 -- Validate, checked first, bounds MaximumRoles to 1..100.
+	if c.Validate() != nil || c.Version == 0 || c.MaximumRoles > 100 || len(roles) > int(c.MaximumRoles) {
 		return authorization.Decision{}, ErrForbidden
 	}
 	rs := make([]rbac.Role, 0, len(roles))
