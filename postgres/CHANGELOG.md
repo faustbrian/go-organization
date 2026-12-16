@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add an optional concurrent PostgreSQL index for all retained organization
+  memberships by tenant and user. Existing readers and migration history remain
+  unchanged.
+
 - Page retained directory role inventory on role-only installations without
   requiring ordinary membership history storage. Preserve source, current
   generation and mapping scope across pages.
