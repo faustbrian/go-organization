@@ -89,7 +89,7 @@ func TestPrivacyDirectoryMembershipExportActualBoundPlans(t *testing.T) {
 		{"org-test-basic", "outsider", 0, 0, 0, false},
 		{"org-test-basic", "owner", 513, 0, 129, true},
 	} {
-		args := []any{selected.tenant, selected.subject, int32(config.MaximumOrganizations + 1), int32(config.MaximumSourceKeysPerOrganization + 1)}
+		args := []any{selected.tenant, selected.subject, int64(config.MaximumOrganizations) + 1, int64(config.MaximumSourceKeysPerOrganization) + 1}
 		var content []byte
 		var samples [3]time.Duration
 		for i := range samples {
@@ -135,7 +135,7 @@ func TestPrivacyDirectoryMembershipExportActualBoundPlans(t *testing.T) {
 				t.Fatalf("%s examined %.0f native rows for a selected bound of %d: %s", bound.relation, examined, bound.maximum, plan)
 			}
 		}
-		t.Logf("engine=%s actual native scope=(%s,%s) bindings=(string,string,int32,int32) OIDs=%v organization_limit=%d source_limit=%d portable_rows=%d unavailable=%v fragment_bytes=%d warm query+transfer+decode samples=%v plan=%s",
+		t.Logf("engine=%s actual native scope=(%s,%s) bindings=(string,string,int64,int64) OIDs=%v organization_limit=%d source_limit=%d portable_rows=%d unavailable=%v fragment_bytes=%d warm query+transfer+decode samples=%v plan=%s",
 			engine, selected.tenant, selected.subject, description.ParamOIDs, config.MaximumOrganizations+1, config.MaximumSourceKeysPerOrganization+1,
 			selected.portableRows, selected.unavailable, len(content), samples, plan)
 	}
