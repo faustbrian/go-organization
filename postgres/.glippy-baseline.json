@@ -135,10 +135,24 @@
       "count": 1
     },
     {
+      "rule_id": "context/no-background",
+      "path": "invitation_phase.go",
+      "message_key": "nobackground",
+      "source_fingerprint": "cb8d9f8bfce7426f60eebc92f3a22b87cacd08a4c6647c684c9f403c66215bd5",
+      "count": 1
+    },
+    {
       "rule_id": "discarded-error",
       "path": "invitation_phase.go",
       "message_key": "discarded-error",
       "source_fingerprint": "6294e5d2306180bde28f9e085370749c45b97277d3e1c72b78e8f37c5a014650",
+      "count": 1
+    },
+    {
+      "rule_id": "context/no-background",
+      "path": "invitation_preparation.go",
+      "message_key": "nobackground",
+      "source_fingerprint": "fdd81cafb636011f542de54b3b73a30337909477c6bc76b406b4cec6667ac774",
       "count": 1
     },
     {
