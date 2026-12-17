@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	auth "github.com/faustbrian/go-authentication/v2"
+	authproof "github.com/faustbrian/go-authentication/v3"
 	"github.com/faustbrian/go-authorization/v3"
 	"github.com/faustbrian/go-clock"
 	identity "github.com/faustbrian/go-identity"
@@ -47,7 +47,7 @@ type genuineOwnerTransferOperation interface {
 // The shared graph issues all human credentials through actual public signup,
 // captured verification delivery, confirmation and password signin. Its native
 // password owner signs and consumes the real session/action-bound proof.
-func exerciseGenuineOwnerTransferOperation(t *testing.T, ctx context.Context, pool *database.Pool, db *sql.DB, owner, member organization.Authentication, ownerID, memberID identity.UserID, keys map[string][32]byte, material func(string) []byte, newSource func(*database.Pool) *organizationpg.Service, signinOwner func() organization.Authentication, proof func(organization.Authentication) auth.ReauthenticationProof, logout reference.SessionService) {
+func exerciseGenuineOwnerTransferOperation(t *testing.T, ctx context.Context, pool *database.Pool, db *sql.DB, owner, member organization.Authentication, ownerID, memberID identity.UserID, keys map[string][32]byte, material func(string) []byte, newSource func(*database.Pool) *organizationpg.Service, signinOwner func() organization.Authentication, proof func(organization.Authentication) authproof.ReauthenticationProof, logout reference.SessionService) {
 	t.Helper()
 	snapshot, err := authorization.NewSnapshot(9, authorization.DenyOverrides, authorization.PolicyDefinition{ID: "organization-owner-transfer-operation", Revision: 9, Evaluator: new(ownerTransferAdmissionEvaluator)})
 	if err != nil {

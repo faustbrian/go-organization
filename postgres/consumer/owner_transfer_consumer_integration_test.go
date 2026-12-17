@@ -8,7 +8,7 @@ import (
 	"errors"
 	"testing"
 
-	auth "github.com/faustbrian/go-authentication/v2"
+	authproof "github.com/faustbrian/go-authentication/v3"
 	identity "github.com/faustbrian/go-identity"
 	organization "github.com/faustbrian/go-organization"
 	organizationpg "github.com/faustbrian/go-organization/postgres"
@@ -16,7 +16,7 @@ import (
 
 // Every credential is actually issued by the signup/verification/password
 // consumer; recoveryOwner is another genuine session of the same source user.
-func exerciseGenuineOwnerTransfer(t *testing.T, ctx context.Context, s *organizationpg.Service, owner, member, recoveryOwner organization.Authentication, memberID identity.UserID, proof auth.ReauthenticationProof) {
+func exerciseGenuineOwnerTransfer(t *testing.T, ctx context.Context, s *organizationpg.Service, owner, member, recoveryOwner organization.Authentication, memberID identity.UserID, proof authproof.ReauthenticationProof) {
 	t.Helper()
 	id, err := identity.NewSubjectID()
 	if err != nil {

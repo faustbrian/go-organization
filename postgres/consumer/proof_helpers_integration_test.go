@@ -13,7 +13,7 @@ import (
 
 	"github.com/faustbrian/go-audit"
 	auditpg "github.com/faustbrian/go-audit/postgres"
-	auth "github.com/faustbrian/go-authentication/v2"
+	authproof "github.com/faustbrian/go-authentication/v3"
 	"github.com/faustbrian/go-authorization/v3"
 	"github.com/faustbrian/go-clock"
 	identity "github.com/faustbrian/go-identity"
@@ -145,7 +145,7 @@ func transferProofSource(t *testing.T, ctx context.Context, pool *database.Pool,
 	return source, primary, dummy
 }
 
-func issueTransferProof(t *testing.T, ctx context.Context, source *passwordpg.ReauthenticationService, a organization.Authentication, user identity.UserID, revision uint64, candidate string, operation ...organization.Operation) auth.ReauthenticationProof {
+func issueTransferProof(t *testing.T, ctx context.Context, source *passwordpg.ReauthenticationService, a organization.Authentication, user identity.UserID, revision uint64, candidate string, operation ...organization.Operation) authproof.ReauthenticationProof {
 	t.Helper()
 	secret, err := primitive.NewSecret([]byte(candidate))
 	if err != nil {
@@ -158,7 +158,7 @@ func issueTransferProof(t *testing.T, ctx context.Context, source *passwordpg.Re
 		op = operation[0]
 	}
 	got, err := source.Verify(ctx, passwordpg.ReauthenticationRequest{TenantID: a.TenantID, Session: a.Bearer, Password: secret, Target: passwordpg.ReauthenticationTarget{Purpose: "identity.password.verify", Action: string(op), Audience: transferAudience}, Caller: caller, Network: "127.0.0.1", Device: "transfer-consumer"})
-	if err != nil || got.Outcome != identity.CommitOutcomeCommitted || got.Proof == (auth.ReauthenticationProof{}) {
+	if err != nil || got.Outcome != identity.CommitOutcomeCommitted || got.Proof == (authproof.ReauthenticationProof{}) {
 		t.Fatal("real action-bound password verification", err)
 	}
 	return got.Proof
@@ -177,7 +177,7 @@ func lifecyclePrimaries(t *testing.T, source *passwordpg.ReauthenticationService
 	return makeSource(organization.Archive), makeSource(organization.Restore)
 }
 
-func assertLifecycleProofConsumed(t *testing.T, ctx context.Context, pool *database.Pool, proof auth.ReauthenticationProof, p organizationpg.PreparedCommand, op organization.Operation) {
+func assertLifecycleProofConsumed(t *testing.T, ctx context.Context, pool *database.Pool, proof authproof.ReauthenticationProof, p organizationpg.PreparedCommand, op organization.Operation) {
 	t.Helper()
 	b := mustRoleRecovery(t, p).Binding
 	command, e := base64.RawURLEncoding.Strict().DecodeString(string(b.CommandID))

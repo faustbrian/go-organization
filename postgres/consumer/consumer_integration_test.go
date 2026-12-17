@@ -23,6 +23,7 @@ import (
 
 	"github.com/faustbrian/go-audit/postgres"
 	auth "github.com/faustbrian/go-authentication/v2"
+	authproof "github.com/faustbrian/go-authentication/v3"
 	"github.com/faustbrian/go-clock"
 	identity "github.com/faustbrian/go-identity"
 	"github.com/faustbrian/go-identity/delivery"
@@ -311,7 +312,7 @@ func exerciseGenuinePasswordConsumer(t *testing.T, invitationProfile string) {
 		}
 		bearerSignin = selectionSigninService(t, ctx, pool, graph, material)
 	}
-	register := func() (organization.Authentication, identity.UserID, func() organization.Authentication, func(*passwordpg.ReauthenticationService, organization.Authentication, ...organization.Operation) auth.ReauthenticationProof) {
+	register := func() (organization.Authentication, identity.UserID, func() organization.Authentication, func(*passwordpg.ReauthenticationService, organization.Authentication, ...organization.Operation) authproof.ReauthenticationProof) {
 		t.Helper()
 		registrations++
 		registration := registrations
@@ -431,7 +432,7 @@ func exerciseGenuinePasswordConsumer(t *testing.T, invitationProfile string) {
 					t.Fatal("fresh genuine signin changed original user")
 				}
 				return next
-			}, func(source *passwordpg.ReauthenticationService, a organization.Authentication, op ...organization.Operation) auth.ReauthenticationProof {
+			}, func(source *passwordpg.ReauthenticationService, a organization.Authentication, op ...organization.Operation) authproof.ReauthenticationProof {
 				return issueTransferProof(t, ctx, source, a, user, 9, candidate, op...)
 			}
 	}
@@ -502,7 +503,7 @@ func exerciseGenuinePasswordConsumer(t *testing.T, invitationProfile string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		exerciseGenuineOwnerTransferOperation(t, ctx, pool, db, owner, member, ownerID, memberID, keys, material, fresh, signinOwner, func(a organization.Authentication) auth.ReauthenticationProof { return ownerProof(proofSource, a) }, logout)
+		exerciseGenuineOwnerTransferOperation(t, ctx, pool, db, owner, member, ownerID, memberID, keys, material, fresh, signinOwner, func(a organization.Authentication) authproof.ReauthenticationProof { return ownerProof(proofSource, a) }, logout)
 		return
 	}
 	var resendAdministrator invitationResendAdministrator
@@ -526,7 +527,7 @@ func exerciseGenuinePasswordConsumer(t *testing.T, invitationProfile string) {
 			return consumerOrganizationServiceWithRoles(t, selected, sessions, profile, lookup, keys, material, roles, primary, archive, restore)
 		}
 		fresh := func() *organizationpg.Service { return freshPool(pool) }
-		lifecycle := &lifecycleConsumer{newService: fresh, newServicePool: freshPool, member: member, memberID: memberID, proof: func(a organization.Authentication, op organization.Operation) auth.ReauthenticationProof {
+		lifecycle := &lifecycleConsumer{newService: fresh, newServicePool: freshPool, member: member, memberID: memberID, proof: func(a organization.Authentication, op organization.Operation) authproof.ReauthenticationProof {
 			return ownerProof(source, a, op)
 		}}
 		exerciseGenuineInvitations(t, ctx, pool, db, fresh(), sessions, profile, lookup, owner, recipient, ownerID, recipientID, origin, keys, material, signinRecipient, signinOwner, invitationProfile, lifecycle, nil)

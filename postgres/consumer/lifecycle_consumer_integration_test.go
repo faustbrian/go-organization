@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	auth "github.com/faustbrian/go-authentication/v2"
+	authproof "github.com/faustbrian/go-authentication/v3"
 	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
 	organization "github.com/faustbrian/go-organization"
@@ -23,7 +23,7 @@ func TestOrganizationGenuineLifecycleConsumer(t *testing.T) {
 type lifecycleConsumer struct {
 	newService     func() *organizationpg.Service
 	newServicePool func(*database.Pool) *organizationpg.Service
-	proof          func(organization.Authentication, organization.Operation) auth.ReauthenticationProof
+	proof          func(organization.Authentication, organization.Operation) authproof.ReauthenticationProof
 	member         organization.Authentication
 	memberID       identity.UserID
 }
