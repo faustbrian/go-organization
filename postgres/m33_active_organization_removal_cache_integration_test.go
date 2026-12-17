@@ -156,7 +156,7 @@ func TestActiveOrganizationMembershipRemovalExpiresWarmSessionAdmissionWithinThi
 	<-cutoff.Done()
 	now := time.Now()
 	if !errors.Is(cutoff.Err(), context.DeadlineExceeded) || bounded.Err() != nil || now.Before(originalDeadline) {
-		t.Fatal("did not reach the original native cutoff within the thirty-second test bound")
+		t.Fatal("did not reach the original native cutoff within the thirty-second test bound", "now", now, "cutoff", originalDeadline, "cutoff-err", cutoff.Err(), "bounded-err", bounded.Err())
 	}
 	for _, retained := range []session.GetResult{original, copiedResult, warmResult} {
 		if retained.ValidateAt(now) == nil {

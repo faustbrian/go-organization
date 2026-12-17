@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Require the go-identity postgres and risk/postgres releases that fix two
+  intermittent failures: a losing same-key operation's recovery could report
+  unavailable instead of the original's outcome, and durable risk counters
+  could reject fresh signin and reauthentication commands when the database
+  clock trailed the application clock.
+
 - Continue original SSO directory admission across an anchored, ordered chain
   of authenticated User and team-role child effects. Preserve original freshness
   and credentials; reject managed SCIM evidence and unrelated owner changes.
