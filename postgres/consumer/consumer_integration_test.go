@@ -78,14 +78,16 @@ func (hibpTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/plain"}}, Body: io.NopCloser(strings.NewReader(strings.Repeat("0", 35) + ":0\r\n")), Request: r}, nil
 }
 
-// dropFixtureDatabase removes a fixture database and the cluster-wide go-audit
-// roles its migrations created. It opens its own connection with a fresh
-// timeout, so a failed test's expired context or broken connection cannot stop
-// it. FORCE terminates sessions the test left behind, such as a pool whose
-// shutdown timed out; without it the drop fails, the roles stay referenced and
-// every later fixture refuses to start. The roles are dropped even when the
-// database drop fails. The fixture refuses to start while any of these roles
-// exists, so each one found here was created by this fixture.
+// dropFixtureDatabase removes a fixture database and attempts to drop the
+// cluster-wide go-audit roles its migrations create. It opens its own
+// connection with a fresh timeout, so a failed test's expired context or broken
+// connection cannot stop it. FORCE terminates sessions the test left behind,
+// such as a pool whose shutdown timed out; without it the drop fails, the roles
+// stay referenced and every later fixture refuses to start. The role drops are
+// attempted even when the database drop fails. The fixture refuses to start
+// while any of these roles exists, so a role found here was created by this
+// fixture only while no other fixture runs on the cluster at the same time.
+// A go test -timeout alarm or SIGINT ends the process and skips this cleanup.
 func dropFixtureDatabase(t testing.TB, dsn, quoted, owner string) {
 	t.Helper()
 	ctx, stop := context.WithTimeout(context.Background(), 15*time.Second)

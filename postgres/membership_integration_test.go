@@ -117,14 +117,16 @@ func newOrgFixture(t *testing.T, additions ...migrations.Source) *orgFixture {
 	return newOrgFixtureWithIdentities(t, nil, nil, additions...)
 }
 
-// dropFixtureDatabase removes a fixture database and the cluster-wide go-audit
-// roles its migrations created. It opens its own connection with a fresh
-// timeout, so a failed test's expired context or broken connection cannot stop
-// it. FORCE terminates sessions the test left behind, such as a pool whose
-// shutdown timed out; without it the drop fails, the roles stay referenced and
-// every later fixture refuses to start. The roles are dropped even when the
-// database drop fails. The fixture refuses to start while any of these roles
-// exists, so each one found here was created by this fixture.
+// dropFixtureDatabase removes a fixture database and attempts to drop the
+// cluster-wide go-audit roles its migrations create. It opens its own
+// connection with a fresh timeout, so a failed test's expired context or broken
+// connection cannot stop it. FORCE terminates sessions the test left behind,
+// such as a pool whose shutdown timed out; without it the drop fails, the roles
+// stay referenced and every later fixture refuses to start. The role drops are
+// attempted even when the database drop fails. The fixture refuses to start
+// while any of these roles exists, so a role found here was created by this
+// fixture only while no other fixture runs on the cluster at the same time.
+// A go test -timeout alarm or SIGINT ends the process and skips this cleanup.
 func dropFixtureDatabase(t testing.TB, dsn, quoted, owner string) {
 	t.Helper()
 	ctx, stop := context.WithTimeout(context.Background(), 15*time.Second)
@@ -150,6 +152,10 @@ func newOrgFixtureWithIdentities(t *testing.T, tenants []identity.TenantID, user
 	dsn := os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Fatal("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN must identify the task-owned isolated PostgreSQL fixture")
+	}
+	// Cleanup force-drops databases, so only a loopback fixture is accepted.
+	if parsed, e := pgx.ParseConfig(dsn); e != nil || !loopbackOnly(parsed) {
+		t.Fatal("explicit task-owned loopback PostgreSQL fixture required")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	t.Cleanup(cancel)

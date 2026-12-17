@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Require the go-identity postgres and risk/postgres releases that fix two
+- Require the go-identity postgres and risk/postgres versions that fix two
   intermittent failures: a losing same-key operation's recovery could report
   unavailable instead of the original's outcome, and durable risk counters
   could reject fresh signin and reauthentication commands when the database
