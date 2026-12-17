@@ -508,27 +508,18 @@ cardinality and last-owner invariants. This profile makes no throughput claim.
 ## Planning and verification
 
 The [repository goal](docs/goal.md) describes the full later unit, not current
-completion. `modules.json` records the experimental root and optional adapter.
+completion. The root module is experimental and `postgres` is its optional adapter.
 Full platform composition and release qualification remain pending.
 
 See the [security boundary](docs/security.md), [release notes](CHANGELOG.md), and
 [SECURITY.md](SECURITY.md) for private reporting; no stable release is supported.
 
-Use Go 1.27.2 and the qualified public Tools v2.1.2 binary; the planned
-module minimum remains Go 1.27.0. `make check`, `make ci` and `make fast-check`
-validate configuration, repository structure, cohesion, offline specification
-decisions, local documentation links and whole-tree/history secrets.
-CI uses the same structural commands plus validated PR-base or push-before
-changed-content secret checks on every change. Ordinary Required has a
-five-minute job limit; changed secrets have a forty-second fatal timeout.
-Scheduled/manual runs retain whole-tree secrets and online authority refresh.
-`make check-full` explicitly preserves the previous full/online contract.
-These commands do not run application tests or establish runtime/release proof.
-See [contributing](CONTRIBUTING.md) for public tooling installation and scope.
-
-See the versioned [Golib ecosystem index](https://github.com/faustbrian/go-library-tools/blob/v1.4.0/docs/ecosystem/README.md)
-and [package-family guidance](https://github.com/faustbrian/go-library-tools/blob/v1.4.0/docs/ecosystem/design-language.md#package-families-and-selection)
-for the shared design language.
+Use the Go version in `.go-version`; the planned module minimum remains
+Go 1.27.0. `scripts/check.sh` runs the same checks as CI for every module:
+`go vet`, tests with the `integration` tag, glippy and govulncheck. CI
+provides PostgreSQL for the adapter's integration tests and scans new commits
+with gitleaks. A green run does not establish release proof. See
+[contributing](CONTRIBUTING.md) for details.
 
 ## Optional team-membership profile
 
@@ -576,8 +567,3 @@ MIT. See [LICENSE](LICENSE).
 ## Documentation navigation
 
 [Complete documentation map](docs/README.md#complete-documentation-map)
-
-Use the [versioned ecosystem entry](https://github.com/faustbrian/go-library-tools/blob/v1.4.0/docs/ecosystem/README.md) for package
-selection. The [frozen compatibility cohort](https://github.com/faustbrian/go-library-tools/blob/v1.8.4/docs/ecosystem/compatibility-sets.md)
-is separate from current package releases and unpublished source changes.
-Adopting them does not silently update that cohort.

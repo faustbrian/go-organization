@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Run CI with this repository's own `scripts/check.sh` and standard tools
+  pinned in `tools/go.mod`: `go vet`, tests with the `integration` tag against
+  a PostgreSQL service container, glippy, govulncheck and gitleaks. The
+  repository no longer depends on go-library-tools; `.golib.yaml`,
+  `modules.json`, `packages.json`, the Makefile and the cspell setup are
+  removed.
+
 - Select read-only organization and member queries for exact OTP or magic-link
   cookies. Preserve current membership, policy and the original session window.
 
