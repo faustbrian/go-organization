@@ -93,6 +93,7 @@ type directoryMembershipUpdateState struct {
 	recordID    string
 	digest      [32]byte
 	managedSCIM *managedSCIMMembershipWithdrawal
+	reconcile   *managedSCIMReconcileWithdrawal
 }
 
 // NewDirectoryMembershipUpdate validates and freezes input before binding it
@@ -208,6 +209,13 @@ func requireDirectoryMembershipBinding(w kernel.Work, owner kernel.FeatureExecut
 	b, registration, lifecycle, err := w.FeatureScope(owner)
 	if err != nil {
 		return identity.ForbiddenError{}
+	}
+	if update.state.reconcile != nil {
+		spec, ok := command.Feature()
+		if !ok {
+			return identity.ForbiddenError{}
+		}
+		return requireManagedSCIMReconcileWithdrawalScope(b, registration, lifecycle, spec, update)
 	}
 	i := update.state.input
 	op := directoryMembershipOperation(i.Action)

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add native membership-only managed SCIM reconciliation for one exact inactive
+  or deleted User source contribution. Preserve local and other-source grants,
+  identity state and SCIM projections; retain original human authority and
+  parent/child recovery custody. Install the additive effect-scope migration
+  before selecting the writer; no HTTP route or Bulk behavior is enabled.
+
 - Require the go-identity postgres and risk/postgres versions that fix two
   intermittent failures: a losing same-key operation's recovery could report
   unavailable instead of the original's outcome, and durable risk counters

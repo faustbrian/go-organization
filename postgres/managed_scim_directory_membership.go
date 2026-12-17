@@ -34,7 +34,7 @@ const (
 // this same original command, and must independently compare current authority
 // under the original, unextended admission deadline.
 func (e DirectoryMembershipEffect) ManagedSCIMOrganizationVersion() (uint64, bool) {
-	if e.state == nil || e.state.update == nil || e.state.update.managedSCIM == nil || e.state.organizationVersion == 0 {
+	if e.state == nil || e.state.update == nil || !(DirectoryMembershipUpdate{state: e.state.update}).managedWithdrawal() || e.state.organizationVersion == 0 {
 		return 0, false
 	}
 	return e.state.organizationVersion, true
@@ -132,10 +132,10 @@ func (r *Repository) applyManagedSCIMMembershipWithdrawal(ctx context.Context, w
 			return DirectoryMembershipEffect{}, authorityError(err)
 		}
 	}
-	if err := requireManagedSCIMMembershipGrant(ctx, w, update, member.Version, i.ExpectedVersion, p.update.managedSCIM.contributionActive); err != nil {
+	if err := requireManagedSCIMMembershipGrant(ctx, w, update, member.Version, i.ExpectedVersion, update.managedWithdrawalActive()); err != nil {
 		return DirectoryMembershipEffect{}, err
 	}
-	if p.update.managedSCIM.contributionActive {
+	if update.managedWithdrawalActive() {
 		if err := persistDirectoryMembershipGrant(ctx, w, update, member.Version); err != nil {
 			return DirectoryMembershipEffect{}, err
 		}

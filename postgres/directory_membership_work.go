@@ -77,6 +77,9 @@ func (r *Repository) LockDirectoryMembershipUpdate(ctx context.Context, w kernel
 	if err := requireDirectoryMembershipDeadline(ctx, w, i); err != nil {
 		return DirectoryMembershipLock{}, err
 	}
+	if err := r.requireSCIMReconcileWithdrawalAdministrator(ctx, w, owner, update, i.Organization.Version); err != nil {
+		return DirectoryMembershipLock{}, err
+	}
 	return DirectoryMembershipLock{state: &directoryMembershipLockState{work: w, command: command, update: update.state, members: members}}, nil
 }
 
@@ -100,6 +103,9 @@ func (r *Repository) ApplyDirectoryMembershipUpdate(ctx context.Context, w kerne
 	ctx, cancel := context.WithTimeout(ctx, r.maximum)
 	defer cancel()
 	i, s := update.state.input, update.state.input.Source
+	if err := r.requireSCIMReconcileWithdrawalAdministrator(ctx, w, owner, update, i.Organization.Version); err != nil {
+		return DirectoryMembershipEffect{}, err
+	}
 	if i.Action == DirectoryMembershipGrant {
 		if err := w.RequireActiveTargetUser(ctx, owner, i.User); err != nil {
 			return DirectoryMembershipEffect{}, err
@@ -117,7 +123,7 @@ func (r *Repository) ApplyDirectoryMembershipUpdate(ctx context.Context, w kerne
 		return DirectoryMembershipEffect{}, err
 	}
 	p := directoryMembershipEffectState{work: w, command: command, update: update.state, member: member, organizationVersion: i.Organization.Version, contributionMember: member.Version}
-	if update.state.managedSCIM != nil {
+	if update.managedWithdrawal() {
 		return r.applyManagedSCIMMembershipWithdrawal(ctx, w, scoped, &p)
 	}
 	if member.Version == 0 {
@@ -265,6 +271,9 @@ func (r *Repository) RequireDirectoryMembershipEffect(ctx context.Context, w ker
 	if _, err := lockDirectoryMembershipOwner(ctx, w, s, p.organizationVersion, i.Organization.CredentialVersion); err != nil {
 		return err
 	}
+	if err := r.requireSCIMReconcileWithdrawalAdministrator(ctx, w, owner, update, p.organizationVersion); err != nil {
+		return err
+	}
 	member, err := readMember(ctx, w, s.TenantID, s.OrganizationID, s.UserID)
 	if err != nil {
 		return err
@@ -276,19 +285,19 @@ func (r *Repository) RequireDirectoryMembershipEffect(ctx context.Context, w ker
 	if err != nil {
 		return err
 	}
-	if member.Version != 0 || update.state.managedSCIM == nil {
+	if member.Version != 0 || !update.managedWithdrawal() {
 		if err := authority.RequireAuthority(ctx, w, scoped, member.AuthorizationVersion, r.maximum); err != nil {
 			return authorityError(err)
 		}
 	}
-	if update.state.managedSCIM != nil {
+	if update.managedWithdrawal() {
 		if err := requireManagedSCIMMembershipGrant(ctx, w, update, p.contributionMember, update.AfterVersion(), false); err != nil {
 			return err
 		}
 		// Local/absent no-ops need not be directory-owned. When this Work did
 		// withdraw effective directory authority, retain the final-source fence
 		// on the original incarnation even if removal advanced its member row.
-		effectiveWithdrawal := update.state.managedSCIM.contributionActive && member.Role == organization.RoleMember && (member.Active || member.Version != i.MemberVersion)
+		effectiveWithdrawal := update.managedWithdrawalActive() && member.Role == organization.RoleMember && (member.Active || member.Version != i.MemberVersion)
 		if effectiveWithdrawal {
 			remaining, err := hasDirectoryMembershipGrant(ctx, w, s, p.contributionMember)
 			if err != nil {

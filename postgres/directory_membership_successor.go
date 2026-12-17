@@ -34,9 +34,14 @@ const recoverDirectoryMembershipSuccessorSQL = `SELECT e.directory_org_after::te
 // contribution versions. User DELETE requires ManagedSCIMMembershipSuccessorMigrationSource;
 // Replace deactivation also requires ManagedSCIMMembershipReplaceSuccessorMigrationSource;
 // PATCH deactivation requires ManagedSCIMMembershipPatchSuccessorMigrationSource after it.
+// Membership-only reconciliation delegates to its separately bound effect
+// writer and uses contribution versions, with no projection lifecycle.
 // SSO requires DirectoryMembershipSuccessorMigrationSource as before.
 // It creates no command outcome or independently committed receipt.
 func (r *Repository) RecordDirectoryMembershipSuccessor(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, command identity.Command, effect DirectoryMembershipEffect) error {
+	if effect.state != nil && effect.state.update != nil && effect.state.update.reconcile != nil {
+		return r.RecordSCIMManagedReconcileWithdrawalEffect(ctx, w, owner, command, effect)
+	}
 	if r == nil || r.pool == nil || ctx == nil || effect.state == nil || effect.state.work != w || effect.state.command != command {
 		return identity.ForbiddenError{}
 	}
