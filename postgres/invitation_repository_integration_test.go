@@ -63,7 +63,7 @@ func TestInvitationRepositoryUsesCurrentRecipientAndNativeDeliveryMetadata(t *te
 	}
 	caller := authorization.DecisionContext{PolicyRevision: 1, CorrelationID: "metadata", Request: authorization.Request{Tenant: "org-test-basic", Subject: authorization.Subject{Kind: authorization.SubjectUser, ID: "owner"}, Action: "identity.delivery.enqueue", Resource: authorization.Resource{Type: "identity.user", ID: "member"}, Environment: authorization.Environment{Time: time.Now().UTC()}}}
 	b := identity.CommandBinding{CommandID: commandID(t), TenantID: "org-test-basic", UserID: "member", ActorID: "owner", ActorKind: authorization.SubjectUser, OperationID: deliverypg.EnqueueOperation().OperationID, PolicyID: "organization", PolicyVersion: 1, SchemaID: deliverypg.EnqueueOperation().SchemaID, SchemaVersion: 1, CorrelationID: "metadata"}
-	queued, err := status.Enqueue(f.ctx, deliverypg.EnqueueCommandRequest{Binding: b, ActorScope: caller, IdentifierID: "recipient-email", ProviderConfigVersion: 1, ExpiresAt: time.Now().UTC().Add(time.Hour), Message: delivery.Message{Purpose: "organization-metadata", Channel: delivery.ChannelEmail, TemplateID: "metadata", TemplateVersion: 1, LocaleChain: []string{"en"}}, IdempotencyKey: string(b.CommandID)})
+	queued, err := status.Enqueue(f.ctx, deliverypg.EnqueueCommandRequest{Binding: b, ActorScope: caller, IdentifierID: "recipient-email", ProviderConfigVersion: 1, ExpiresAt: time.Now().UTC().Truncate(time.Microsecond).Add(time.Hour), Message: delivery.Message{Purpose: "organization-metadata", Channel: delivery.ChannelEmail, TemplateID: "metadata", TemplateVersion: 1, LocaleChain: []string{"en"}}, IdempotencyKey: string(b.CommandID)})
 	if err != nil || !queued.Queued {
 		t.Fatal("real native queued intent missing", err)
 	}
