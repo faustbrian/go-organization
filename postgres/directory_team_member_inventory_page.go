@@ -11,8 +11,10 @@ import (
 
 // DirectoryTeamMemberInventoryCursor is an in-process continuation at a retained
 // parent key, bound to the exact source scope, generation and mapping. Its zero
-// value starts a read. Only a page publishes a nonzero continuation; it is not a
-// durable checkpoint, authority, freshness proof or cross-page snapshot.
+// value starts a read. A page initially publishes a nonzero continuation. Explicit
+// Export/RestoreDirectoryTeamMemberInventoryCursor supports trusted sealed
+// custody across restart; default JSON remains forbidden. Neither form confers
+// authority, freshness proof or a cross-page snapshot.
 type DirectoryTeamMemberInventoryCursor struct {
 	source      DirectoryTeamInventoryScope
 	group, team organization.ID
