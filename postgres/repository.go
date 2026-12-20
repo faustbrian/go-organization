@@ -69,6 +69,10 @@ func (r *Repository) CredentialAuthority() *credentialauthority.Repository {
 // Pagination is exclusive bytewise UserID keyset over current committed state,
 // not a retained snapshot; additions before the cursor require a new listing.
 func (r *Repository) Read(ctx context.Context, q organization.Query) (organization.View, error) {
+	return r.read(ctx, q, 100)
+}
+
+func (r *Repository) read(ctx context.Context, q organization.Query, maximumTeamPage uint32) (organization.View, error) {
 	if ctx == nil || r == nil || r.pool == nil || !scope(string(q.TenantID)) || !scope(string(q.ActorID)) || !scope(string(q.OrganizationID)) || !validMemberSearchQuery(q) {
 		return organization.View{}, organization.ErrInvalidInput
 	}
@@ -123,7 +127,7 @@ WHERE o.tenant_id=$1 AND o.organization_id=$2 AND a.user_id=$3 AND o.state='acti
 		return r.readDynamicRoles(bounded, q, v, readStarted, requestDeadline)
 	}
 	if isTeamOperation(q.Operation) {
-		return r.readTeams(bounded, q, v)
+		return r.readTeams(bounded, q, v, maximumTeamPage)
 	}
 	if isDomainOperation(q.Operation) {
 		return r.readDomain(bounded, q, v)

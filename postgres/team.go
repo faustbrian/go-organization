@@ -85,7 +85,7 @@ func (s *Service) ListTeamMembers(ctx context.Context, r organization.TeamReadRe
 	return s.core.ListTeamMembers(ctx, r)
 }
 
-func (r *Repository) readTeams(ctx context.Context, q organization.Query, v organization.View) (organization.View, error) {
+func (r *Repository) readTeams(ctx context.Context, q organization.Query, v organization.View, maximumPage uint32) (organization.View, error) {
 	actorScope, err := OrganizationAuthorityScope(q.TenantID, q.OrganizationID, q.ActorID)
 	if err != nil {
 		return organization.View{}, err
@@ -103,7 +103,7 @@ func (r *Repository) readTeams(ctx context.Context, q organization.Query, v orga
 	}
 	bad := func() (organization.View, error) { return organization.View{}, organization.ErrInvalidInput }
 	if q.Operation == organization.ListTeams || q.Operation == organization.ListMyTeams || q.Operation == organization.ListTeamMembers {
-		if q.Limit < 1 || q.Limit > 100 || q.TeamCursor != "" && !scope(q.TeamCursor) {
+		if q.Limit < 1 || q.Limit > maximumPage || q.TeamCursor != "" && !scope(q.TeamCursor) {
 			return bad()
 		}
 	}

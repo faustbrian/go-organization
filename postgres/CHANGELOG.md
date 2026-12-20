@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Read selected 200-row scoped team rosters through the original native
+  authority owner, without widening the legacy raw repository's 100-row limit.
+
 - Apply optional member UserID substring search before the native keyset limit,
   without reading names, email addresses or other identity attributes.
 
