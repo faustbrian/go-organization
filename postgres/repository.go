@@ -155,31 +155,9 @@ WHERE o.tenant_id=$1 AND o.organization_id=$2 AND a.user_id=$3 AND o.state='acti
 		}
 	}
 	if q.Operation == organization.ListMembers {
-		statement, arguments := memberListStatement(q)
-		rows, err := r.pool.Raw().Query(bounded, statement, arguments...)
-		if err != nil {
-			return organization.View{}, storageError(bounded, err)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			m := organization.Member{OrganizationID: q.OrganizationID, TenantID: q.TenantID, Active: true}
-			if err = rows.Scan(&m.UserID, &m.Role, &member, &authority); err != nil {
-				return organization.View{}, storageError(bounded, err)
-			}
-			if m.Version, e = positive(member); e != nil {
-				return organization.View{}, e
-			}
-			if m.AuthorizationVersion, e = positive(authority); e != nil {
-				return organization.View{}, e
-			}
-			if len(v.Members) == int(q.Limit) {
-				v.NextCursor = v.Members[len(v.Members)-1].UserID
-				break
-			}
-			v.Members = append(v.Members, m)
-		}
-		if err = rows.Err(); err != nil {
-			return organization.View{}, storageError(bounded, err)
+		v, e = r.readMemberPage(bounded, q, v)
+		if e != nil {
+			return organization.View{}, e
 		}
 	}
 	if bounded.Err() != nil {

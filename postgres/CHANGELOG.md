@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Expose bounded unfiltered member directory pages through the existing native
+  membership and policy authority, without changing legacy raw reads.
+
 - Expose scoped own-team pages through the original native current-membership
   reader and unchanged SQL, retaining false manager bypass and raw 100-row APIs.
 
