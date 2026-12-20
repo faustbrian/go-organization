@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fence SSO domain-challenge issuance against the current requested organization
+  claim and its ownership version on the original native Work.
+
 - Expose the authenticated session's selected active membership through the
   native service and operation facade, rechecking current session authority.
 
