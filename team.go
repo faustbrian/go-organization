@@ -211,13 +211,19 @@ func (s *Service) readTeams(ctx context.Context, r TeamReadRequest, op Operation
 }
 
 func (s *Service) readTeamsWithAuthentication(ctx context.Context, r TeamReadRequest, op Operation, authenticate func(context.Context) (session.GetResult, identity.UserID, error)) (out View, err error) {
+	return s.readTeamsBounded(ctx, r, op, 100, authenticate, func(ctx context.Context, q Query) (View, error) {
+		return s.repository.Read(ctx, q)
+	})
+}
+
+func (s *Service) readTeamsBounded(ctx context.Context, r TeamReadRequest, op Operation, maximumPage uint32, authenticate func(context.Context) (session.GetResult, identity.UserID, error), read func(context.Context, Query) (View, error)) (out View, err error) {
 	defer func() {
 		if recover() != nil {
 			out, err = View{}, ErrUnavailable
 		}
 	}()
 	exact := op == GetTeam
-	if s == nil || ctx == nil || s.config.Teams.MaximumTeams == 0 || !safeID(string(r.OrganizationID)) || !safeID(r.CorrelationID) || exact && (s.config.Teams.LifecycleVersion != 1 || r.Limit != 0 || r.Cursor != "") || !exact && (r.Limit < 1 || r.Limit > 100 || r.Cursor != "" && !safeID(r.Cursor)) || (op == ListTeamMembers || exact) && !safeID(string(r.TeamID)) || op != ListTeamMembers && !exact && r.TeamID != "" {
+	if s == nil || ctx == nil || s.config.Teams.MaximumTeams == 0 || !safeID(string(r.OrganizationID)) || !safeID(r.CorrelationID) || exact && (s.config.Teams.LifecycleVersion != 1 || r.Limit != 0 || r.Cursor != "") || !exact && (r.Limit < 1 || r.Limit > maximumPage || r.Cursor != "" && !safeID(r.Cursor)) || (op == ListTeamMembers || exact) && !safeID(string(r.TeamID)) || op != ListTeamMembers && !exact && r.TeamID != "" {
 		return out, ErrInvalidInput
 	}
 	bounded, cancel := context.WithTimeout(ctx, s.config.MaximumDuration)
@@ -230,7 +236,7 @@ func (s *Service) readTeamsWithAuthentication(ctx context.Context, r TeamReadReq
 		return out, err
 	}
 	q := Query{Operation: op, TenantID: r.Authentication.TenantID, ActorID: actor, OrganizationID: r.OrganizationID, TeamID: r.TeamID, TeamCursor: r.Cursor, Limit: r.Limit}
-	out, err = s.repository.Read(bounded, q)
+	out, err = read(bounded, q)
 	if err != nil {
 		return View{}, publicError(bounded, err)
 	}
@@ -251,7 +257,7 @@ func (s *Service) readTeamsWithAuthentication(ctx context.Context, r TeamReadReq
 		}
 		return View{}, ErrForbidden
 	}
-	fresh, e := s.repository.Read(bounded, q)
+	fresh, e := read(bounded, q)
 	if e != nil {
 		return View{}, publicError(bounded, e)
 	}

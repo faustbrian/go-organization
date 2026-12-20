@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add [scoped team roster pages](team_roster.md) with a 200-row bound and
+  current authority/version-bound continuations, preserving raw team reads.
+
 - Preserve legal imported invitation IDs during legacy pagination by separating
   status locators from raw IDs; retain already-returned selected v1 cursors.
 
