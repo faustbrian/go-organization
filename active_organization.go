@@ -196,6 +196,10 @@ func (s *Service) PrepareActiveSet(ctx context.Context, r ActiveOrganizationRequ
 // GetActive requires current membership, owner aggregate epoch and action policy
 // for every selected read. Unrelated organization changes do not invalidate it.
 func (s *Service) GetActive(ctx context.Context, r ActiveOrganizationReadRequest) (out ActiveOrganizationView, err error) {
+	return s.getActive(ctx, r, ActiveGet)
+}
+
+func (s *Service) getActive(ctx context.Context, r ActiveOrganizationReadRequest, op Operation) (out ActiveOrganizationView, err error) {
 	defer func() {
 		if recover() != nil {
 			out, err = ActiveOrganizationView{}, ErrUnavailable
@@ -223,8 +227,33 @@ func (s *Service) GetActive(ctx context.Context, r ActiveOrganizationReadRequest
 			return out, ErrForbidden
 		}
 	}
-	if err = s.authorize(ctx, spec.UserID, spec.TenantID, view.Organization.ID, view.Organization.Version, ActiveGet, r.CorrelationID); err != nil {
+	if err = s.authorize(ctx, spec.UserID, spec.TenantID, view.Organization.ID, view.Organization.Version, op, r.CorrelationID); err != nil {
 		return out, err
+	}
+	if op == ActiveMemberGet {
+		// Policy callbacks do not lease session selection or membership. Recheck
+		// the exact observation before disclosing the new member projection.
+		_, current, currentErr := s.authenticateActive(ctx, r.Authentication)
+		if currentErr != nil {
+			return out, currentErr
+		}
+		currentAuthority, authorityErr := current.Authority.Bindings()
+		// Native reads reconstruct immutable authority custody independently.
+		// Compare its bindings by value, then every remaining session field.
+		originalSession, currentSession := spec, current
+		originalSession.Authority, currentSession.Authority = session.AuthoritySnapshot{}, session.AuthoritySnapshot{}
+		if authorityErr != nil || currentAuthority != v || currentSession != originalSession {
+			return out, ErrForbidden
+		}
+		if v.Organization.Present {
+			fresh, readErr := s.repository.Read(ctx, Query{Operation: Get, TenantID: spec.TenantID, ActorID: spec.UserID, OrganizationID: view.Organization.ID})
+			if readErr != nil {
+				return out, publicError(ctx, readErr)
+			}
+			if fresh.Organization != view.Organization || fresh.Actor != view.Actor {
+				return out, ErrForbidden
+			}
+		}
 	}
 	if err = ctx.Err(); err != nil {
 		return out, err

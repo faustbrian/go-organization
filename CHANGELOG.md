@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Read the exact session's active membership with `GetActiveMember`, its own
+  policy action, explicit absence and current membership/lifecycle admission.
+
 - Run CI with this repository's own `scripts/check.sh` and standard tools
   pinned in `tools/go.mod`: `go vet`, tests with the `integration` tag against
   a PostgreSQL service container, glippy, govulncheck and gitleaks. The

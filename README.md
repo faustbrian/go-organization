@@ -48,6 +48,13 @@ Retained keys recover original status without re-preparation. Active-set receipt
 use the exact session `RecordID`, session before/after versions and zero
 `OrganizationID`; a current selection is read separately through `GetActive`.
 
+`GetActiveMember(ctx, ActiveOrganizationReadRequest)` reads only the membership
+selected by that password/bearer session. It requires the active-organization
+profile and `identity.organization.member.active-get` policy, independently of
+`identity.organization.active-get`. No selection returns `Selected: false` and a
+zero member; removed membership, stale selection and denial return a zero result
+and an error. It never accepts a caller-selected user or organization.
+
 ## Transport-neutral direct-operation requests
 
 `AssignTeamDynamicRoleOperationRequest` retains an original key and exact
