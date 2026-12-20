@@ -723,12 +723,7 @@ func (s *Service) readAuthenticated(bounded context.Context, r ReadRequest, op O
 	if err = s.authorize(bounded, actor, r.Authentication.TenantID, r.OrganizationID, out.Organization.Version, op, r.CorrelationID); err != nil {
 		return View{}, err
 	}
-	for i, m := range out.Members {
-		if !m.Active || !m.Role.Valid() || m.OrganizationID != r.OrganizationID || m.TenantID != r.Authentication.TenantID || !safeID(string(m.UserID)) || m.Version == 0 || m.AuthorizationVersion == 0 || m.UserID <= selection.after || i > 0 && out.Members[i-1].UserID >= m.UserID || !strings.Contains(string(m.UserID), selection.search) {
-			return View{}, ErrUnavailable
-		}
-	}
-	if out.NextCursor != "" && (len(out.Members) != int(r.Limit) || out.NextCursor != out.Members[len(out.Members)-1].UserID) {
+	if !validMemberReadPage(out, r.Authentication.TenantID, r.OrganizationID, selection.after, r.Limit, selection.search) {
 		return View{}, ErrUnavailable
 	}
 	// External policy must not extend the session owner's original exclusive
