@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Preserve legal imported invitation IDs during legacy pagination by separating
+  status locators from raw IDs; retain already-returned selected v1 cursors.
+
 - Select literal case-sensitive [member UserID search](member_search.md) before
   pagination, with query/scoped continuations and unchanged current membership
   and external policy admission. Empty search retains legacy paging.

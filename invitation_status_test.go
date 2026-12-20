@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/faustbrian/go-identity/delivery"
 	organization "github.com/faustbrian/go-organization"
@@ -42,7 +43,7 @@ func TestInvitationStatusListBindsCanonicalFilterAndContinuation(t *testing.T) {
 	if err != nil || len(page.Invitations) != 1 || !reflect.DeepEqual(repository.query.Statuses, []organization.InvitationStatus{organization.InvitationPending, organization.InvitationRejected}) || !repository.query.StatusAt.Equal(at.Now()) {
 		t.Fatal("status selection was not copied/canonicalized into the original primary read", err)
 	}
-	if !strings.HasPrefix(string(page.NextCursor), "invitation-status-v1.") || page.NextCursor == repository.page.NextCursor {
+	if page.NextCursor == "" || len(page.NextCursor) > 512 || page.NextCursor == repository.page.NextCursor {
 		t.Fatal("selected status page returned an unbound raw invitation cursor")
 	}
 	if !reflect.DeepEqual(request.Statuses, []organization.InvitationStatus{organization.InvitationRejected, organization.InvitationPending}) {
@@ -145,4 +146,61 @@ func TestInvitationStatusListLegacyCursorPrefixRemainsRawWhenNotLocator(t *testi
 	if err != nil || repository.query.Cursor != request.Cursor || page.NextCursor != "zz-invitation" {
 		t.Fatal("an unrelated legacy raw invitation ID was interpreted as a filtered locator", err)
 	}
+}
+
+func TestInvitationStatusListLegacyFramedIDRoundTripsUnchanged(t *testing.T) {
+	const imported = organization.ID("invitation-status-v1.AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAYQ")
+	s, request, repository, _ := invitationStatusFixture(t)
+	repository.page.Invitations[0].Invitation.ID, repository.page.NextCursor = imported, imported
+	first, err := s.List(t.Context(), request)
+	if err != nil || len(first.Invitations) != 1 || first.NextCursor != imported {
+		t.Fatal("legal imported invitation ID did not return as a raw legacy continuation", err)
+	}
+	request.Cursor = first.NextCursor
+	repository.page.Invitations[0].Invitation.ID, repository.page.NextCursor = "zz-invitation", ""
+	second, err := s.List(t.Context(), request)
+	if err != nil || len(second.Invitations) != 1 || second.Invitations[0].Invitation.ID != "zz-invitation" || repository.query.Cursor != imported || second.NextCursor != "" {
+		t.Fatal("returned legal invitation ID was reinterpreted as a status locator", err)
+	}
+}
+
+func TestInvitationStatusListRetainsPreviouslySelectedV1Cursor(t *testing.T) {
+	s, request, repository, _ := invitationStatusFixture(t)
+	request.Statuses = []organization.InvitationStatus{organization.InvitationPending}
+	first, err := s.List(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Retain the published dot header independently of the current emitter.
+	frame := strings.TrimPrefix(string(first.NextCursor), "invitation-status-v1.")
+	frame = strings.TrimPrefix(frame, "invitation-status-v1: ")
+	retained := organization.ID("invitation-status-v1." + frame)
+	request.Cursor = retained
+	repository.page.Invitations[0].Invitation.ID, repository.page.NextCursor = "invitation-b", ""
+	if second, err := s.List(t.Context(), request); err != nil || len(second.Invitations) != 1 || repository.query.Cursor != "invitation-a" || second.NextCursor != "" {
+		t.Fatal("previously emitted selected v1 cursor stopped resuming its exact scope", err)
+	}
+	request.Statuses = []organization.InvitationStatus{organization.InvitationExpired}
+	before := repository.calls
+	if page, err := s.List(t.Context(), request); !errors.Is(err, organization.ErrInvalidInput) || len(page.Invitations) != 0 || repository.calls != before {
+		t.Fatal("retained selected v1 cursor crossed its original status scope", err)
+	}
+}
+
+func FuzzInvitationStatusLegacyRawCursor(f *testing.F) {
+	for _, cursor := range []string{"invitation-a", "invitation-status-v1.legacy-id", "invitation-status-v1.AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAYQ", "imported-é"} {
+		f.Add(cursor)
+	}
+	f.Fuzz(func(t *testing.T, cursor string) {
+		if cursor == "" || len(cursor) > 128 || !utf8.ValidString(cursor) || strings.IndexFunc(cursor, func(r rune) bool { return r <= ' ' || r == 127 }) >= 0 {
+			return
+		}
+		s, request, repository, _ := invitationStatusFixture(t)
+		request.Cursor = organization.ID(cursor)
+		repository.page.Invitations, repository.page.NextCursor = nil, ""
+		page, err := s.List(t.Context(), request)
+		if err != nil || len(page.Invitations) != 0 || repository.query.Cursor != request.Cursor || page.NextCursor != "" {
+			t.Fatal("legal raw invitation cursor acquired selected-status semantics", err)
+		}
+	})
 }

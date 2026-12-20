@@ -10,7 +10,11 @@ import (
 	identity "github.com/faustbrian/go-identity"
 )
 
-const invitationStatusCursorPrefix = "invitation-status-v1."
+// Every legal raw invitation ID excludes ASCII space, so newly emitted
+// locators cannot reserve or reinterpret imported legacy IDs.
+const invitationStatusCursorPrefix = "invitation-status-v1: "
+
+const legacyInvitationStatusCursorPrefix = "invitation-status-v1."
 
 type invitationListSelection struct {
 	statuses []InvitationStatus
@@ -22,13 +26,6 @@ type invitationListSelection struct {
 func prepareInvitationListSelection(r InvitationReadRequest) (invitationListSelection, error) {
 	out := invitationListSelection{after: r.Cursor}
 	if len(r.Statuses) == 0 {
-		if strings.HasPrefix(string(r.Cursor), invitationStatusCursorPrefix) {
-			// Only a recognized returned locator reserves this representation.
-			// Existing custom canonical-ID policies may permit the text prefix.
-			if _, _, err := parseOrganizationCursor(OrganizationCursor(strings.TrimPrefix(string(r.Cursor), invitationStatusCursorPrefix))); err == nil {
-				return out, ErrInvalidInput
-			}
-		}
 		return out, nil
 	}
 	if len(r.Statuses) > 5 {
@@ -44,11 +41,22 @@ func prepareInvitationListSelection(r InvitationReadRequest) (invitationListSele
 	if r.Cursor == "" {
 		return out, nil
 	}
-	if len(r.Cursor) > 512 || !strings.HasPrefix(string(r.Cursor), invitationStatusCursorPrefix) {
+	if len(r.Cursor) > 512 {
+		return invitationListSelection{}, ErrInvalidInput
+	}
+	var frame string
+	switch {
+	case strings.HasPrefix(string(r.Cursor), invitationStatusCursorPrefix):
+		frame = strings.TrimPrefix(string(r.Cursor), invitationStatusCursorPrefix)
+	case strings.HasPrefix(string(r.Cursor), legacyInvitationStatusCursorPrefix):
+		// Already-returned public selected cursors retain their original scope.
+		// The empty-status branch never interprets this ambiguous old header.
+		frame = strings.TrimPrefix(string(r.Cursor), legacyInvitationStatusCursorPrefix)
+	default:
 		return invitationListSelection{}, ErrInvalidInput
 	}
 	var err error
-	out.after, out.scope, err = parseOrganizationCursor(OrganizationCursor(strings.TrimPrefix(string(r.Cursor), invitationStatusCursorPrefix)))
+	out.after, out.scope, err = parseOrganizationCursor(OrganizationCursor(frame))
 	return out, err
 }
 
