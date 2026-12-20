@@ -1,5 +1,18 @@
 # go-organization/postgres
 
+## Native operation team list
+
+`OperationService.ListTeams(ctx, organization.TeamReadRequest{...})` uses the
+same selected team configuration and current primary reader as `Service.ListTeams`.
+Owners and administrators can list the organization's teams with a 1..100 limit
+and an exclusive team-ID cursor. Ordinary members use `ListMyTeams` instead;
+organization-wide listing does not grant team membership. Tenant, current
+session, organization membership and authorization checks remain native.
+No additional migration, request key, command or HTTP route is introduced.
+
+The genuine password consumer's team-create profile uses this operation facade
+for its subsequent team read and checks denial for a genuine nonmember.
+
 ## Explicit active-team preference
 
 Select `ContributorConfig.ActiveTeam` and the matching `TeamSelectionSessions`

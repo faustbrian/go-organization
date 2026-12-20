@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Expose the authenticated session's selected active membership through the
+  native service and operation facade, rechecking current session authority.
+
+- Expose the existing manager-only, cursor-paginated team list through
+  `OperationService.ListTeams`, alongside its team mutations and membership reads.
+  Current native session, organization membership and authorization remain required.
+
 - Add native membership-only managed SCIM reconciliation for one exact inactive
   or deleted User source contribution. Preserve local and other-source grants,
   identity state and SCIM projections; retain original human authority and
