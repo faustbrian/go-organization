@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add opt-in [scoped own-team paging](my_team_directory.md) with the cataloged
+  200-row bound and current actor/binding-scoped continuations. Preserve raw
+  `ListMyTeams`, literal imported TeamIDs and its 100-row ceiling.
+
 - Add opt-in [scoped team directory paging](team_directory.md) with the cataloged
   200-row bound and current manager/authority-scoped continuations. Preserve raw
   `ListTeams` and its literal imported TeamIDs and 100-row ceiling.
