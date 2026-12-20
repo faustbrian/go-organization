@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Expose scoped own-team pages through the original native current-membership
+  reader and unchanged SQL, retaining false manager bypass and raw 100-row APIs.
+
 - Expose selected scoped team directory pages through the original native
   manager/current-authority reader and unchanged SQL, retaining raw 100-row APIs.
 
