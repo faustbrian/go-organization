@@ -52,6 +52,10 @@ type genuineTeamCreator interface {
 	CreateTeam(context.Context, organization.CreateTeamOperationRequest, string) (organization.StoreResult, error)
 }
 
+type genuineTeamListReader interface {
+	ListTeams(context.Context, organization.TeamReadRequest) (organization.View, error)
+}
+
 func exerciseGenuineCreateTeams(t *testing.T, ctx context.Context, pool *database.Pool, db *sql.DB, sessions *session.SessionService, profile sessionpg.IdentifierAdmissionConfig, lookup session.DigestKey, owner, member organization.Authentication, ownerID, memberID identity.UserID, keys map[string][32]byte, material func(string) []byte, signinOwner func() organization.Authentication, logout reference.SessionService) {
 	t.Helper()
 	var history migrationList
@@ -167,9 +171,19 @@ func exerciseGenuineCreateTeams(t *testing.T, ctx context.Context, pool *databas
 	if err != nil || original.Receipt.Validate() != nil || original.Receipt.Outcome != identity.CommitOutcomeCommitted || original.OrganizationID != r.OrganizationID || original.Receipt.Feature == nil || original.Receipt.Feature.Operation != organization.CreateTeam.Descriptor() || original.Receipt.Feature.BeforeVersion != 1 || original.Receipt.Feature.AfterVersion != 2 {
 		t.Fatal("actual original-key team creation", err)
 	}
-	view, err := source(pool, authorize).ListTeams(ctx, organization.TeamReadRequest{Authentication: owner, OrganizationID: r.OrganizationID, Limit: 10, CorrelationID: "original-team-primary"})
+	reader, ok := any(build(pool, authorize)).(genuineTeamListReader)
+	if !ok {
+		t.Fatal("public operation team list missing")
+	}
+	readRequest := organization.TeamReadRequest{Authentication: owner, OrganizationID: r.OrganizationID, Limit: 10, CorrelationID: "original-team-primary"}
+	view, err := reader.ListTeams(ctx, readRequest)
 	if err != nil || len(view.Teams) != 1 || view.Teams[0].ID != r.TeamID || view.Teams[0].Name != r.Name || view.Teams[0].Version != 1 {
 		t.Fatal("chosen empty team missing from actual primary", err)
+	}
+	deniedRead := readRequest
+	deniedRead.Authentication = member
+	if view, err := reader.ListTeams(ctx, deniedRead); !errors.Is(err, organization.ErrForbidden) || !reflect.DeepEqual(view, organization.View{}) {
+		t.Fatal("genuine nonmember received operation team list", err)
 	}
 	assertState(r, 1, 2, 1)
 	assertEffects(original)

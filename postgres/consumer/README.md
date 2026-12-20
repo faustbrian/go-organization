@@ -1,5 +1,10 @@
 # Genuine organization PostgreSQL consumers
 
+The pinned Reference bootstrap applies the required transactional capability
+history through version 007. Optional migration 008 retains its native concurrent
+index mode and separate runner; these signup and organization journeys do not
+select privacy-download indexing.
+
 `TestOrganizationGenuineTeamRoleBindingOperationConsumer` uses real signup,
 verification and password sessions for original-key team-role assignment, actual
 compatible team-member permissions, natural exact-binding revocation and fresh

@@ -248,7 +248,7 @@ func exerciseGenuinePasswordConsumer(t *testing.T, invitationProfile string) {
 	}
 	applied, e := graph.stores.ReferenceMigrationApply(ctx, reference.ReferenceMigrationApplyRequest{CommandID: "organization_real_consumer_install", Plan: plan.Plan, IdempotencyKey: install})
 	if e != nil || applied.Result.State() != reference.MigrationApplied {
-		t.Fatalf("public native migration application failed: state=%v deadline=%t canceled=%t receipts=%d", applied.Result.State(), errors.Is(e, context.DeadlineExceeded), errors.Is(e, context.Canceled), len(applied.Result.Receipts()))
+		t.Fatalf("public native migration application failed: state=%v error=%T cause=%T deadline=%t canceled=%t receipts=%d", applied.Result.State(), e, errors.Unwrap(e), errors.Is(e, context.DeadlineExceeded), errors.Is(e, context.Canceled), len(applied.Result.Receipts()))
 	}
 	// These existing public standalone allocations add common preparation and
 	// lockout custody without selecting password-change or other feature APIs.
