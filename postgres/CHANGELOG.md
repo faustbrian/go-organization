@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Expose selected scoped team directory pages through the original native
+  manager/current-authority reader and unchanged SQL, retaining raw 100-row APIs.
+
 - Read selected 200-row scoped team rosters through the original native
   authority owner, without widening the legacy raw repository's 100-row limit.
 
