@@ -69,7 +69,7 @@ func (r *Repository) CredentialAuthority() *credentialauthority.Repository {
 // Pagination is exclusive bytewise UserID keyset over current committed state,
 // not a retained snapshot; additions before the cursor require a new listing.
 func (r *Repository) Read(ctx context.Context, q organization.Query) (organization.View, error) {
-	if ctx == nil || r == nil || r.pool == nil || !scope(string(q.TenantID)) || !scope(string(q.ActorID)) || !scope(string(q.OrganizationID)) {
+	if ctx == nil || r == nil || r.pool == nil || !scope(string(q.TenantID)) || !scope(string(q.ActorID)) || !scope(string(q.OrganizationID)) || !validMemberSearchQuery(q) {
 		return organization.View{}, organization.ErrInvalidInput
 	}
 	if q.Lifecycle {
@@ -82,7 +82,11 @@ func (r *Repository) Read(ctx context.Context, q organization.Query) (organizati
 			return organization.View{}, organization.ErrInvalidInput
 		}
 	}
-	if q.Operation == organization.ListMembers && (q.Limit < 1 || q.Limit > 100 || q.Cursor != "" && !scope(string(q.Cursor))) {
+	maximumPage := uint32(100)
+	if q.Search != "" {
+		maximumPage = 200
+	}
+	if q.Operation == organization.ListMembers && (q.Limit < 1 || q.Limit > maximumPage || q.Cursor != "" && !scope(string(q.Cursor))) {
 		return organization.View{}, organization.ErrInvalidInput
 	}
 	bounded, cancel := context.WithTimeout(ctx, r.maximum)
@@ -147,7 +151,8 @@ WHERE o.tenant_id=$1 AND o.organization_id=$2 AND a.user_id=$3 AND o.state='acti
 		}
 	}
 	if q.Operation == organization.ListMembers {
-		rows, err := r.pool.Raw().Query(bounded, `SELECT user_id,role,version::text,authorization_version::text FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND state='active' AND user_id>$3 COLLATE "C" ORDER BY user_id COLLATE "C" LIMIT $4`, string(q.TenantID), string(q.OrganizationID), string(q.Cursor), int32(q.Limit+1))
+		statement, arguments := memberListStatement(q)
+		rows, err := r.pool.Raw().Query(bounded, statement, arguments...)
 		if err != nil {
 			return organization.View{}, storageError(bounded, err)
 		}

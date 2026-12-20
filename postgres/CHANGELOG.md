@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Apply optional member UserID substring search before the native keyset limit,
+  without reading names, email addresses or other identity attributes.
+
 - Apply optional invitation lifecycle-state predicates at the trusted page
   cutoff before the native keyset limit, without terminalizing naturally
   expired rows or changing unfiltered reads.
