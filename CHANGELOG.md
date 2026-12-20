@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Select literal case-sensitive [member UserID search](member_search.md) before
+  pagination, with query/scoped continuations and unchanged current membership
+  and external policy admission. Empty search retains legacy paging.
+
 - Add optional [invitation status selection](invitation_status.md) with natural
   expiry before keyset pagination and owner/filter-bound continuations. Empty
   filters retain legacy listing and no lifecycle mutation is performed.
