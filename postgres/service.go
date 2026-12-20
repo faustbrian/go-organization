@@ -96,12 +96,16 @@ func NewService(p *Contributor, c ServiceConfig) (*Service, error) {
 	counts := map[string]int{}
 	for _, d := range c.Registry.Descriptors() {
 		switch {
-		case d == p.repository.directory.Descriptor(), d == p.Descriptor(), d == c.Risk.Descriptor(), d.Owner == "audit/postgres", d == (kernel.ContributorDescriptor{Owner: "outbox/postgres", ContractID: "identity.lifecycle", Version: 1}):
+		case d == p.repository.directory.Descriptor(), d == p.Descriptor(), d == c.Risk.Descriptor(), d.Owner == "audit/postgres", d == (kernel.ContributorDescriptor{Owner: "outbox/postgres", ContractID: "identity.lifecycle", Version: 1}), p.ssoEvidence != nil && d == (kernel.ContributorDescriptor{Owner: "capability/postgres", ContractID: "capability.one-use", Version: 1}):
 			selected = append(selected, d)
 			counts[d.Owner]++
 		}
 	}
-	if len(selected) != 5 || counts["identity/postgres"] != 1 || counts["organization/postgres"] != 1 || counts["identity/risk/postgres"] != 1 || counts["audit/postgres"] != 1 || counts["outbox/postgres"] != 1 {
+	owners := 5
+	if p.ssoEvidence != nil {
+		owners++
+	}
+	if len(selected) != owners || counts["identity/postgres"] != 1 || counts["organization/postgres"] != 1 || counts["identity/risk/postgres"] != 1 || counts["audit/postgres"] != 1 || counts["outbox/postgres"] != 1 || p.ssoEvidence != nil && counts["capability/postgres"] != 1 {
 		return nil, organization.ErrInvalidInput
 	}
 	return &Service{core: core, participant: p, config: c, contributors: selected, teamPreferences: teamPreferences}, nil
@@ -299,7 +303,12 @@ func (s *Service) plan(c identity.Command, counters kernel.CommandCounterPlan, n
 	if e != nil {
 		return kernel.CommandPlan{}, organization.ErrInvalidInput
 	}
-	return s.config.Coordinator.PrepareCommandPlan(b, c, kernel.CommandPlan{Contributors: append([]kernel.ContributorDescriptor(nil), s.contributors...), Feature: &kernel.FeatureRegistration{Contributor: s.participant.Descriptor(), Operation: spec.Operation}, SubjectType: "organization", Lifecycle: &kernel.LifecyclePlan{EventType: event, BeforeVersion: n.org.Version, AfterVersion: after}, CommandCounters: &counters, Audits: []kernel.AuditPlan{{EventType: action, SchemaVersion: 1, Required: true, RequiredRecordCount: 1, MaxRecordBytes: 16384, MaxAggregateBytes: 16384, RetentionPolicyVersion: 1, RetentionClass: "protected", BindingDigest: digest}}})
+	plan := kernel.CommandPlan{Contributors: append([]kernel.ContributorDescriptor(nil), s.contributors...), Feature: &kernel.FeatureRegistration{Contributor: s.participant.Descriptor(), Operation: spec.Operation}, SubjectType: "organization", Lifecycle: &kernel.LifecyclePlan{EventType: event, BeforeVersion: n.org.Version, AfterVersion: after}, CommandCounters: &counters, Audits: []kernel.AuditPlan{{EventType: action, SchemaVersion: 1, Required: true, RequiredRecordCount: 1, MaxRecordBytes: 16384, MaxAggregateBytes: 16384, RetentionPolicyVersion: 1, RetentionClass: "protected", BindingDigest: digest}}}
+	if s.participant.ssoEvidence != nil {
+		copy := s.participant.ssoEvidence.plan
+		plan.Capability = &copy
+	}
+	return s.config.Coordinator.PrepareCommandPlan(b, c, plan)
 }
 
 // Execute attempts the exact prepared mutation once through the native scoped

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Select native SSO domain proof consumption inside the original Organization
+  proof Work. The existing operation service prepares and restores the original
+  keyed request through its existing encrypted custody; matching historical keys
+  recover without a new observation, proof writer or request journal.
+
 - Fence SSO domain-challenge issuance against the current requested organization
   claim and its ownership version on the original native Work.
 

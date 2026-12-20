@@ -89,6 +89,7 @@ type Contributor struct {
 	selection             *sessionpg.OrganizationSelectionEffect
 	teamSelection         *sessionpg.TeamSelectionEffect
 	teamSelectionCSRF     *session.CSRFToken
+	ssoEvidence           *ssoDomainEvidenceProfile
 }
 
 var _ kernel.FeatureCommitContributor = (*Contributor)(nil)
@@ -144,6 +145,9 @@ func (*Contributor) Descriptor() kernel.ContributorDescriptor {
 	return kernel.ContributorDescriptor{Owner: "organization/postgres", ContractID: "organization.membership", Version: 1}
 }
 func (p *Contributor) FeatureOperations() []identity.FeatureOperation {
+	if p != nil && p.ssoEvidence != nil {
+		return []identity.FeatureOperation{organization.ApplyDomainProof.Descriptor()}
+	}
 	ops := []identity.FeatureOperation{organization.Create.Descriptor(), organization.Update.Descriptor(), organization.AddMember.Descriptor(), organization.UpdateMember.Descriptor(), organization.RemoveMember.Descriptor(), organization.LeaveMember.Descriptor()}
 	if p != nil && p.config.DirectoryImport.valid() {
 		ops = append(ops, directoryOrganizationImportOperation())
@@ -510,7 +514,16 @@ func (p *Contributor) ValidateFeatureCommand(command identity.Command, plan kern
 		return p.validateActiveTeamSelectionPlan(c, plan)
 	}
 	event, action := events(c.operation)
-	if plan.Feature == nil || plan.Feature.Contributor != p.Descriptor() || plan.Feature.Operation != c.spec.Operation || plan.SubjectType != "organization" || plan.Lifecycle == nil || plan.Lifecycle.EventType != event || plan.Lifecycle.BeforeVersion != c.org.Version || plan.Lifecycle.AfterVersion != commandOrganizationSuccessor(c) || len(plan.Audits) != 1 || plan.Audits[0].EventType != action || plan.Audits[0].RetentionClass != "protected" || plan.Capability != nil || plan.Delivery != nil || plan.CommandCounters == nil {
+	if plan.Feature == nil || plan.Feature.Contributor != p.Descriptor() || plan.Feature.Operation != c.spec.Operation || plan.SubjectType != "organization" || plan.Lifecycle == nil || plan.Lifecycle.EventType != event || plan.Lifecycle.BeforeVersion != c.org.Version || plan.Lifecycle.AfterVersion != commandOrganizationSuccessor(c) || len(plan.Audits) != 1 || plan.Audits[0].EventType != action || plan.Audits[0].RetentionClass != "protected" || plan.Delivery != nil || plan.CommandCounters == nil {
+		return organization.ErrInvalidInput
+	}
+	if p.ssoEvidence != nil {
+		if plan.Capability == nil {
+			return organization.ErrForbidden
+		}
+		return p.ValidateSSODomainEvidenceConsumption(command, *plan.Capability)
+	}
+	if plan.Capability != nil {
 		return organization.ErrInvalidInput
 	}
 	return nil
@@ -729,7 +742,7 @@ func (p *Contributor) CheckFeatureCommit(ctx context.Context, w kernel.Work, com
 		}
 	}
 	if isDomainMutation(c.operation) {
-		if e = p.checkDomainCommit(ctx, w, c); e != nil {
+		if e = p.checkDomainCommit(ctx, w, c, command); e != nil {
 			return e
 		}
 	}

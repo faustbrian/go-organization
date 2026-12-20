@@ -324,8 +324,11 @@ func (p *Contributor) requireEvidenceClaim(ctx context.Context, w kernel.Work, c
 	}
 	return nil
 }
-func (p *Contributor) mutateDomainEvidence(ctx context.Context, w kernel.Work, c nativeCommand) error {
+func (p *Contributor) mutateDomainEvidence(ctx context.Context, w kernel.Work, c nativeCommand, command identity.Command) error {
 	if err := p.requireEvidenceClaim(ctx, w, c); err != nil {
+		return err
+	}
+	if err := p.requireSelectedSSODomainEvidence(ctx, w, command, c.org.Version); err != nil {
 		return err
 	}
 	proof := c.domainProof
@@ -385,8 +388,11 @@ func scanDomainProofWork(ctx context.Context, w kernel.Work, p organization.Doma
 	}
 	return result, nil
 }
-func (p *Contributor) checkDomainEvidenceCommit(ctx context.Context, w kernel.Work, c nativeCommand) error {
+func (p *Contributor) checkDomainEvidenceCommit(ctx context.Context, w kernel.Work, c nativeCommand, command identity.Command) error {
 	if err := p.requireEvidenceClaim(ctx, w, c); err != nil {
+		return err
+	}
+	if err := p.requireSelectedSSODomainEvidence(ctx, w, command, c.org.Version+1); err != nil {
 		return err
 	}
 	var count int64

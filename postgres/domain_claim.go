@@ -86,12 +86,12 @@ func (r *Repository) readDomain(ctx context.Context, q organization.Query, v org
 // The existing tenant/aggregate locks serialize the bounded retained-cardinality
 // check. The partial unique index, not a tenant-local lookup, arbitrates global
 // name custody. ON CONFLICT keeps the transaction usable and redacts the owner.
-func (p *Contributor) mutateDomain(ctx context.Context, w kernel.Work, c nativeCommand) error {
+func (p *Contributor) mutateDomain(ctx context.Context, w kernel.Work, c nativeCommand, command identity.Command) error {
 	if e := p.requireDomainOrganization(ctx, w, c, c.org.Version); e != nil {
 		return e
 	}
 	if isEvidenceMutation(c.operation) {
-		return p.mutateDomainEvidence(ctx, w, c)
+		return p.mutateDomainEvidence(ctx, w, c, command)
 	}
 	b, claim := c.spec.Binding, c.domainClaim
 	var n int64
@@ -152,12 +152,12 @@ func (p *Contributor) requireDomainOrganization(ctx context.Context, w kernel.Wo
 	return authorityError(authority.RequireAuthority(ctx, w, scope, actor.AuthorizationVersion, p.config.Session.MaximumDuration))
 }
 
-func (p *Contributor) checkDomainCommit(ctx context.Context, w kernel.Work, c nativeCommand) error {
+func (p *Contributor) checkDomainCommit(ctx context.Context, w kernel.Work, c nativeCommand, command identity.Command) error {
 	if e := p.requireDomainOrganization(ctx, w, c, c.org.Version+1); e != nil {
 		return e
 	}
 	if isEvidenceMutation(c.operation) {
-		return p.checkDomainEvidenceCommit(ctx, w, c)
+		return p.checkDomainEvidenceCommit(ctx, w, c, command)
 	}
 	state, version := string(organization.DomainRequested), uint64(1)
 	if c.operation == organization.WithdrawDomain {
