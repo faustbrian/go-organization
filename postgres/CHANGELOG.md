@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Read selected static/dynamic role provenance through the original native
+  manager/scoped-authority owner, without new role storage or SQL. Static-only
+  deployments do not require dynamic-role history; raw role paging is unchanged.
+
 - Expose bounded unfiltered member directory pages through the existing native
   membership and policy authority, without changing legacy raw reads.
 

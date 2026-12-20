@@ -115,23 +115,9 @@ func (r *Repository) readDynamicRoles(ctx context.Context, q organization.Query,
 	if q.TargetID != "" && q.Operation != organization.GetDynamicRole && !isRoleBindingMutation(q.Operation) {
 		return organization.View{}, organization.ErrInvalidInput
 	}
-	scope, e := OrganizationAuthorityScope(q.TenantID, q.OrganizationID, q.ActorID)
+	e := r.requireCurrentRoleAuthority(ctx, q, v)
 	if e != nil {
 		return organization.View{}, e
-	}
-	store, e := authority.NewAuthorityStore(r.pool.Raw(), r.maximum)
-	if e != nil {
-		return organization.View{}, organization.ErrUnavailable
-	}
-	current, e := store.Get(ctx, scope)
-	if e != nil {
-		return organization.View{}, publicTeamAuthorityError(e)
-	}
-	if current.Version != v.Actor.AuthorizationVersion {
-		return organization.View{}, organization.ErrForbidden
-	}
-	if q.Operation != organization.CheckPermission && v.Actor.Role != organization.RoleOwner && v.Actor.Role != organization.RoleAdministrator {
-		return organization.View{}, organization.ErrForbidden
 	}
 	if q.Operation == organization.ListDynamicRoles || q.Operation == organization.CheckPermission {
 		if q.Limit < 1 || q.Limit > 100 || q.RoleCursor != "" && !scopeID(q.RoleCursor) {
