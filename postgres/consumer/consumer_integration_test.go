@@ -22,7 +22,8 @@ import (
 	"time"
 
 	"github.com/faustbrian/go-audit/postgres"
-	auth "github.com/faustbrian/go-authentication/v2"
+	bearerauth "github.com/faustbrian/go-authentication/v2"
+	auth "github.com/faustbrian/go-authentication/v3"
 	"github.com/faustbrian/go-clock"
 	identity "github.com/faustbrian/go-identity"
 	"github.com/faustbrian/go-identity/delivery"
@@ -422,7 +423,7 @@ func exerciseGenuinePasswordConsumer(t *testing.T, invitationProfile string) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			return organization.Authentication{TenantID: baselineTenant, Bearer: auth.NewBearerCredential(cookies[0].Value)}, bindings.UserID
+			return organization.Authentication{TenantID: baselineTenant, Bearer: bearerauth.NewBearerCredential(cookies[0].Value)}, bindings.UserID
 		}
 		first, user := signin()
 		return first, user, func() organization.Authentication {
