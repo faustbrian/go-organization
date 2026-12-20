@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add optional [invitation status selection](invitation_status.md) with natural
+  expiry before keyset pagination and owner/filter-bound continuations. Empty
+  filters retain legacy listing and no lifecycle mutation is performed.
+
 - Read the exact session's active membership with `GetActiveMember`, its own
   policy action, explicit absence and current membership/lifecycle admission.
 

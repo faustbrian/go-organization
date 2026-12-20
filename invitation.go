@@ -103,6 +103,10 @@ type InvitationQuery struct {
 	RecipientIdentifierID        identity.IdentifierID
 	Cursor                       ID
 	Limit                        uint32
+	// Statuses is a canonical optional filter. StatusAt is its trusted UTC
+	// page cutoff; both are absent for the legacy unfiltered read.
+	Statuses []InvitationStatus
+	StatusAt time.Time
 }
 
 // InvitationSnapshot is adapter input, not a public metadata response or a
@@ -403,13 +407,19 @@ func invitationIssuedVersion(i Invitation) uint64 {
 
 // InvitationReadRequest selects owner-only safe metadata. Get requires ID and
 // zero pagination; List requires no ID, Limit1..100 and an exclusive invitation
-// ID cursor in bytewise C order. Pages are current, not retained snapshots.
+// ID cursor in bytewise C order. A nonempty Statuses selection permits Limit200
+// and uses its returned opaque <=512-byte cursor, scoped to the status set/owner.
+// Filtered pages classify natural expiry at one trusted primary-read cutoff;
+// later pages read current state again rather than retaining a snapshot.
 type InvitationReadRequest struct {
 	Authentication     Authentication
 	OrganizationID, ID ID
 	Cursor             ID
 	Limit              uint32
-	CorrelationID      string
+	// Statuses selects up to five distinct lifecycle states. Empty preserves
+	// legacy raw-ID paging; a filtered page uses only its returned continuation.
+	Statuses      []InvitationStatus
+	CorrelationID string
 }
 
 // Get returns safe delivery/invitation metadata only to a current genuine owner.
@@ -421,7 +431,7 @@ func (s *InvitationService) Get(ctx context.Context, r InvitationReadRequest) (o
 			err = ErrUnavailable
 		}
 	}()
-	if s == nil || ctx == nil || !safeID(string(r.ID)) || !safeID(string(r.OrganizationID)) || !safeID(r.CorrelationID) || r.Cursor != "" || r.Limit != 0 {
+	if s == nil || ctx == nil || !safeID(string(r.ID)) || !safeID(string(r.OrganizationID)) || !safeID(r.CorrelationID) || r.Cursor != "" || r.Limit != 0 || len(r.Statuses) != 0 {
 		return out, ErrInvalidInput
 	}
 	bounded, cancel := context.WithTimeout(ctx, s.base.config.MaximumDuration)
@@ -466,7 +476,16 @@ func (s *InvitationService) List(ctx context.Context, r InvitationReadRequest) (
 			err = ErrUnavailable
 		}
 	}()
-	if s == nil || ctx == nil || r.ID != "" || !safeID(string(r.OrganizationID)) || !safeID(r.CorrelationID) || r.Limit < 1 || r.Limit > 100 || r.Cursor != "" && !safeID(string(r.Cursor)) {
+	selection, err := prepareInvitationListSelection(r)
+	if err != nil {
+		return out, err
+	}
+	maximumPage := uint32(100)
+	if len(selection.statuses) != 0 {
+		// The catalog status-selection profile permits 200; keep legacy paging unchanged.
+		maximumPage = 200
+	}
+	if s == nil || ctx == nil || r.ID != "" || !safeID(string(r.OrganizationID)) || !safeID(r.CorrelationID) || r.Limit < 1 || r.Limit > maximumPage || selection.after != "" && !safeID(string(selection.after)) {
 		return out, ErrInvalidInput
 	}
 	bounded, cancel := context.WithTimeout(ctx, s.base.config.MaximumDuration)
@@ -474,14 +493,25 @@ func (s *InvitationService) List(ctx context.Context, r InvitationReadRequest) (
 	if s.base.config.ValidateCanonicalID(bounded, r.OrganizationID) != nil {
 		return out, ErrInvalidInput
 	}
-	if r.Cursor != "" && s.base.config.ValidateCanonicalID(bounded, r.Cursor) != nil {
+	if selection.after != "" && s.base.config.ValidateCanonicalID(bounded, selection.after) != nil {
 		return out, ErrInvalidInput
 	}
 	observed, actor, err := s.base.authenticate(bounded, r.Authentication)
 	if err != nil {
 		return out, err
 	}
-	v, err := s.repository.ListInvitations(bounded, InvitationQuery{Operation: InvitationList, TenantID: r.Authentication.TenantID, ActorID: actor, OrganizationID: r.OrganizationID, Cursor: r.Cursor, Limit: r.Limit})
+	if len(selection.statuses) != 0 {
+		want := s.invitationStatusCursorScope(r.Authentication.TenantID, actor, r.OrganizationID, selection.statuses)
+		if r.Cursor != "" && selection.scope != want {
+			return out, ErrInvalidInput
+		}
+		selection.scope = want
+		selection.cutoff = s.base.config.Clock.Now().UTC().Truncate(time.Microsecond)
+		if selection.cutoff.IsZero() {
+			return out, ErrUnavailable
+		}
+	}
+	v, err := s.repository.ListInvitations(bounded, InvitationQuery{Operation: InvitationList, TenantID: r.Authentication.TenantID, ActorID: actor, OrganizationID: r.OrganizationID, Cursor: selection.after, Limit: r.Limit, Statuses: slices.Clone(selection.statuses), StatusAt: selection.cutoff})
 	if err != nil {
 		return out, publicError(bounded, err)
 	}
@@ -495,7 +525,7 @@ func (s *InvitationService) List(ctx context.Context, r InvitationReadRequest) (
 		return out, ErrUnavailable
 	}
 	for n, item := range v.Invitations {
-		if !validInvitation(item.Invitation, r.Authentication.TenantID, r.OrganizationID) || !validInvitationDelivery(item) || item.Invitation.ID <= r.Cursor || n > 0 && v.Invitations[n-1].Invitation.ID >= item.Invitation.ID {
+		if !validInvitation(item.Invitation, r.Authentication.TenantID, r.OrganizationID) || !validInvitationDelivery(item) || item.Invitation.ID <= selection.after || n > 0 && v.Invitations[n-1].Invitation.ID >= item.Invitation.ID {
 			return out, ErrUnavailable
 		}
 	}
@@ -510,8 +540,17 @@ func (s *InvitationService) List(ctx context.Context, r InvitationReadRequest) (
 		return out, ErrForbidden
 	}
 	v.Invitations = append([]InvitationDelivery(nil), v.Invitations...)
+	if !selection.cutoff.IsZero() {
+		now = selection.cutoff
+	}
 	for n, item := range v.Invitations {
 		v.Invitations[n] = projectInvitationExpiry(item, now)
+		if !selection.contains(v.Invitations[n].Invitation.Status) {
+			return out, ErrUnavailable
+		}
+	}
+	if v.NextCursor != "" && len(selection.statuses) != 0 {
+		v.NextCursor = ID(invitationStatusCursorPrefix + string(encodeOrganizationCursor(selection.scope, v.NextCursor)))
 	}
 	return v, nil
 }
