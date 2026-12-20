@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add opt-in [scoped team directory paging](team_directory.md) with the cataloged
+  200-row bound and current manager/authority-scoped continuations. Preserve raw
+  `ListTeams` and its literal imported TeamIDs and 100-row ceiling.
+
 - Add [scoped team roster pages](team_roster.md) with a 200-row bound and
   current authority/version-bound continuations, preserving raw team reads.
 
