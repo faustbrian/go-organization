@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add immutable static/dynamic [role-directory provenance](role_directory.md)
+  with current-manager policy admission and scoped continuations. Preserve the
+  static Role enum, exact dynamic resource/effect statements and raw role APIs.
+
 - Add opt-in [unfiltered scoped member paging](member_directory.md) with the
   cataloged 200-row bound and current member/policy continuations. Preserve raw
   empty-search100, existing searched200 and all legacy cookie read semantics.
