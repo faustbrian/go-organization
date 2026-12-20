@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Apply optional invitation lifecycle-state predicates at the trusted page
+  cutoff before the native keyset limit, without terminalizing naturally
+  expired rows or changing unfiltered reads.
+
 - Select native SSO domain proof consumption inside the original Organization
   proof Work. The existing operation service prepares and restores the original
   keyed request through its existing encrypted custody; matching historical keys

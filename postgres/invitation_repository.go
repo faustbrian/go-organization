@@ -42,7 +42,7 @@ func NewInvitationRepository(base *Repository, status *deliverypg.EnqueueService
 }
 
 func (r *InvitationRepository) ReadInvitation(ctx context.Context, q organization.InvitationQuery) (organization.InvitationSnapshot, error) {
-	if ctx == nil || r == nil || r.organizations == nil || !scope(string(q.TenantID)) || !scope(string(q.ActorID)) || !scope(string(q.OrganizationID)) || !scope(string(q.InvitationID)) || q.Cursor != "" || q.Limit != 0 {
+	if ctx == nil || r == nil || r.organizations == nil || !scope(string(q.TenantID)) || !scope(string(q.ActorID)) || !scope(string(q.OrganizationID)) || !scope(string(q.InvitationID)) || q.Cursor != "" || q.Limit != 0 || len(q.Statuses) != 0 || !q.StatusAt.IsZero() {
 		return organization.InvitationSnapshot{}, organization.ErrInvalidInput
 	}
 	if q.Operation != organization.InvitationSend && q.Operation != organization.InvitationAccept && q.Operation != organization.InvitationGet && q.Operation != organization.InvitationCancel && q.Operation != organization.InvitationReject && q.Operation != organization.InvitationExpire && q.Operation != organization.InvitationResend {
@@ -251,11 +251,19 @@ func (r *InvitationRepository) deliveryMetadata(ctx context.Context, actor ident
 }
 
 // ListInvitations closes primary rows before invoking the existing delivery
-// status owner. The1..100 bound also bounds per-item owner reads/callbacks;
+// status owner. The legacy100 / selected200 page bound also bounds per-item reads;
 // one outer budget rejects an incomplete page instead of releasing partial data.
 func (r *InvitationRepository) ListInvitations(ctx context.Context, q organization.InvitationQuery) (organization.InvitationPage, error) {
-	if ctx == nil || r == nil || r.organizations == nil || q.Operation != organization.InvitationList || !scope(string(q.TenantID)) || !scope(string(q.ActorID)) || !scope(string(q.OrganizationID)) || q.InvitationID != "" || q.RecipientUserID != "" || q.RecipientIdentifierID != "" || q.Limit < 1 || q.Limit > 100 || q.Cursor != "" && !scope(string(q.Cursor)) {
+	maximumPage := uint32(100)
+	if len(q.Statuses) != 0 {
+		maximumPage = 200
+	}
+	if ctx == nil || r == nil || r.organizations == nil || q.Operation != organization.InvitationList || !scope(string(q.TenantID)) || !scope(string(q.ActorID)) || !scope(string(q.OrganizationID)) || q.InvitationID != "" || q.RecipientUserID != "" || q.RecipientIdentifierID != "" || q.Limit < 1 || q.Limit > maximumPage || q.Cursor != "" && !scope(string(q.Cursor)) {
 		return organization.InvitationPage{}, organization.ErrInvalidInput
+	}
+	statement, arguments, err := invitationListStatement(q)
+	if err != nil {
+		return organization.InvitationPage{}, err
 	}
 	bounded, cancel := context.WithTimeout(ctx, r.organizations.maximum)
 	defer cancel()
@@ -266,7 +274,7 @@ func (r *InvitationRepository) ListInvitations(ctx context.Context, q organizati
 	if v.Actor.Role != organization.RoleOwner {
 		return organization.InvitationPage{}, organization.ErrForbidden
 	}
-	rows, err := r.organizations.pool.Raw().Query(bounded, invitationSelect+` WHERE tenant_id=$1 AND organization_id=$2 AND invitation_id>$3 COLLATE "C" ORDER BY invitation_id COLLATE "C" LIMIT $4`, string(q.TenantID), string(q.OrganizationID), string(q.Cursor), int32(q.Limit+1))
+	rows, err := r.organizations.pool.Raw().Query(bounded, statement, arguments...)
 	if err != nil {
 		return organization.InvitationPage{}, storageError(bounded, err)
 	}
