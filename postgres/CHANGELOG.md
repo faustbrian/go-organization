@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Expose a distinct OAuth2 JIT membership participant using the published
+  original-Work creation receipt and existing ordinary membership owner.
+
 - Expose a distinct OAuth2 account-fenced adapter for the existing provider
   role-grant replacement owner. Live callback composition remains opt-in
   downstream work.

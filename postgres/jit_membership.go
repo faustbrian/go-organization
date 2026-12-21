@@ -96,6 +96,12 @@ func (ProviderJITMembership) Format(s fmt.State, _ rune) {
 // through identity's sole coordinator. No transaction, journal or session is
 // created here. Tenant serialization retains the existing cardinality contract.
 func (r *Repository) ApplyProviderJITMembership(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, command identity.Command, prepared ProviderJITMembership) error {
+	return r.applyProviderJITMembership(ctx, w, owner, command, prepared, kernel.Work.SSOOIDCJITUser)
+}
+
+type providerJITUserReceipt func(kernel.Work, context.Context, kernel.FeatureExecutionContributor, identity.Command) (identity.User, error)
+
+func (r *Repository) applyProviderJITMembership(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, command identity.Command, prepared ProviderJITMembership, readCreatedUser providerJITUserReceipt) error {
 	if r == nil || r.pool == nil || ctx == nil || prepared.state == nil {
 		return identity.ForbiddenError{}
 	}
@@ -109,12 +115,12 @@ func (r *Repository) ApplyProviderJITMembership(ctx context.Context, w kernel.Wo
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.maximum)
 	defer cancel()
-	created, err := w.SSOOIDCJITUser(ctx, owner, command)
+	created, err := readCreatedUser(w, ctx, owner, command)
 	if err != nil {
 		return err
 	}
 	input := p.input
-	if created.Validate(input.Owner.TenantID) != nil || created.ID != input.UserID || created.Status != identity.StatusActive || created.Version != 1 {
+	if !matchesProviderJITCreatedUser(created, input) {
 		return identity.ForbiddenError{}
 	}
 	query := organization.CredentialAuthorityQuery{TenantID: input.Owner.TenantID, OrganizationID: input.Owner.OrganizationID}
@@ -158,6 +164,10 @@ func (r *Repository) ApplyProviderJITMembership(ctx context.Context, w kernel.Wo
 		return identity.ForbiddenError{}
 	}
 	return nil
+}
+
+func matchesProviderJITCreatedUser(created identity.User, input ProviderJITMembershipInput) bool {
+	return created.Validate(input.Owner.TenantID) == nil && created.ID == input.UserID && created.Status == identity.StatusActive && created.Version == 1
 }
 
 func matchesProviderJITMembershipField(fields []identity.FeatureField, fingerprint [32]byte) bool {
