@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Expose a distinct OAuth2 account-fenced adapter for the existing provider
+  role-grant replacement owner. Live callback composition remains opt-in
+  downstream work.
+
 - Expose the selected current-member role display through the existing
   native graph and distinct display policy action.
 
