@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add an optional immutable [OAuth2 provider-role snapshot time](docs/provider-role-snapshot-time.md)
+  variant with explicit endpoint contract and policy, carried only by a distinct
+  grant-set type that legacy native writers cannot accept. Preserve issuer
+  semantics, encoding and ordered replacement without selecting new native
+  persistence or granting role authority.
+
 - Add the explicit organization-only scalar typed-field command/read profile,
   preserving comparable snapshots and legacy framing while binding selected
   schemas and field intent separately from ordinary metadata.
