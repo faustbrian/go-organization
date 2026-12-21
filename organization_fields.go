@@ -129,6 +129,10 @@ func (in OrganizationFieldsInput) FeatureFields() ([]identity.FeatureField, erro
 			size++
 		case identity.FeatureInt64, identity.FeatureUint64:
 			size += 8
+		case identity.FeatureBytes, identity.FeatureTime:
+			return nil, ErrInvalidInput
+		default:
+			return nil, ErrInvalidInput
 		}
 		if size > 8192 {
 			return nil, ErrInvalidInput
@@ -176,6 +180,8 @@ func organizationFieldScalars(fields []identity.AttributeUpdate) ([]identity.Fea
 			}
 			value = identity.FeatureValue{Kind: identity.FeatureInt64, Int64: v.Scalar.Int64}
 			size += 8
+		case identity.AttributeTime, identity.AttributeStringList:
+			return nil, ErrInvalidInput
 		default:
 			return nil, ErrInvalidInput
 		}
