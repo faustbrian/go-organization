@@ -6,6 +6,9 @@
   existing directory-team membership attribution and organization Work.
   Preserve local grants and the separate User observation profile.
 
+- Expose a distinct SP-initiated SAML JIT membership adapter using the
+  published original-Work creation receipt and existing ordinary-member owner.
+
 - Persist the opt-in ordinary team scalar field profile through the existing
   original-key create/update/read owners and same native Work, with a forward
   side-table migration, exact selected framing and unchanged raw behavior.
