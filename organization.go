@@ -58,6 +58,9 @@ const (
 // Descriptor identifies the one versioned storage-neutral mutation schema.
 // Unknown and read operations return zero, which identity rejects.
 func (o Operation) Descriptor() identity.FeatureOperation {
+	if o == Delete {
+		return deletionOperation()
+	}
 	if o == ActiveSet {
 		return session.OrganizationSelectionOperation()
 	}

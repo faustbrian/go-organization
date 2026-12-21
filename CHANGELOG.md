@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add explicit read-only organization deletion-plan preparation with immutable
+  original generation/digest, typed action-proof scope and the thirty-day
+  reference restoration/tombstone profile. Preserve archive/restore and leave
+  durable plan admission, execution and closure to the native owner.
+
 - Add an explicit ordinary team-field command/read profile on existing team
   create/update/get authority, with exact versions and a separate typed
   projection. Preserve raw no-op conflicts, comparable snapshots and existing
