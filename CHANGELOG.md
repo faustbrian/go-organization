@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add explicit internal organization legal-hold preparation under the existing
+  update operation with a distinct configured tenant/actor and legal-hold
+  policy resource. Preserve unknown legacy state, monotonic hold/organization
+  versions and stale-authority denial after release; native execution remains
+  the original persistence owner's separate selected consumer.
+
 - Add explicit read-only organization deletion-plan preparation with immutable
   original generation/digest, typed action-proof scope and the thirty-day
   reference restoration/tombstone profile. Preserve archive/restore and leave
