@@ -31,14 +31,25 @@ type snapshotRoleStore struct {
 	history migrationList
 }
 
+func snapshotRoleStoreConfig(dsn, database, directory string) (*pgx.ConnConfig, error) {
+	if database == "" {
+		database = "identity_test"
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil || dsn == "" || cfg.Host != "127.0.0.1" || cfg.Database != database || !filepath.IsAbs(directory) {
+		return nil, errors.New("explicit exact-owned loopback store required")
+	}
+	return cfg, nil
+}
+
 func newSnapshotRoleStore(t *testing.T) snapshotRoleStore {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	t.Cleanup(cancel)
 	dsn, directory := os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DSN"), os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DATA_DIRECTORY")
-	cfg, err := pgx.ParseConfig(dsn)
-	if err != nil || dsn == "" || cfg.Host != "127.0.0.1" || cfg.Database != "identity_test" || !filepath.IsAbs(directory) {
-		t.Fatal("explicit exact-owned loopback store required")
+	cfg, err := snapshotRoleStoreConfig(dsn, os.Getenv("GOLIB_ORGANIZATION_TEST_POSTGRES_DATABASE"), directory)
+	if err != nil {
+		t.Fatal(err)
 	}
 	admin, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {

@@ -26,12 +26,15 @@ jobs:
           POSTGRES_USER: test
           POSTGRES_PASSWORD: test
           POSTGRES_DB: test
+          PGDATA: /var/lib/postgresql/18/docker
         ports: ['5432:5432']
         options: >-
           --health-cmd "pg_isready -U test -d test"
           --health-interval 2s --health-timeout 5s --health-retries 30
     env:
       GOLIB_ORGANIZATION_TEST_POSTGRES_DSN: postgres://test:test@127.0.0.1:5432/test?sslmode=disable
+      GOLIB_ORGANIZATION_TEST_POSTGRES_DATABASE: test
+      GOLIB_ORGANIZATION_TEST_POSTGRES_DATA_DIRECTORY: /var/lib/postgresql/18/docker
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
