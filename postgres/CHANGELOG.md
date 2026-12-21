@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Expose the exact registered SCIM Group reconciliation observation through
+  existing directory-team membership attribution and organization Work.
+  Preserve local grants and the separate User observation profile.
+
 - Persist the opt-in ordinary team scalar field profile through the existing
   original-key create/update/read owners and same native Work, with a forward
   side-table migration, exact selected framing and unchanged raw behavior.
