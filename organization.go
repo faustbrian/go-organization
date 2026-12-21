@@ -355,6 +355,9 @@ type CommandInput struct {
 	// exact source/successor with an original exclusive admission deadline.
 	ActiveOrganization           session.OrganizationSelectionCommand
 	ActiveOrganizationValidUntil time.Time
+	// OrganizationFields is nonzero only for the selected ordinary metadata
+	// profile; absent profiles retain their original native command fields.
+	OrganizationFields OrganizationFieldsInput
 }
 
 type commandState struct {
@@ -374,6 +377,7 @@ func (c Command) Input() (CommandInput, error) {
 	x := c.state.input
 	x.DynamicRole.Statements = slices.Clone(x.DynamicRole.Statements)
 	x.DynamicRoles = x.DynamicRoles.clone()
+	x.OrganizationFields.Values = slices.Clone(x.OrganizationFields.Values)
 	return x, nil
 }
 func (Command) Format(s fmt.State, _ rune) {
@@ -432,6 +436,10 @@ func (s *Service) PrepareUpdateMember(ctx context.Context, r MemberRequest) (Com
 // membership and action policy. Preparation writes nothing; the native adapter
 // must recheck current authority and the expected version under its own locks.
 func (s *Service) PrepareUpdate(ctx context.Context, r UpdateRequest) (out Command, err error) {
+	return s.prepareUpdateFields(ctx, r, nil)
+}
+
+func (s *Service) prepareUpdateFields(ctx context.Context, r UpdateRequest, prepareFields func(context.Context, View, identity.UserID) (OrganizationFieldsInput, bool, error)) (out Command, err error) {
 	defer func() {
 		if recover() != nil {
 			out, err = Command{}, ErrUnavailable
@@ -468,11 +476,35 @@ func (s *Service) PrepareUpdate(ctx context.Context, r UpdateRequest) (out Comma
 	if observed.ValidateAt(s.config.Clock.Now()) != nil {
 		return out, ErrForbidden
 	}
-	if v.Organization.Version != r.OrganizationVersion || v.Organization.Name == r.Name && v.Organization.Slug == r.Slug {
+	if v.Organization.Version != r.OrganizationVersion {
 		return out, ErrConflict
 	}
+	var fields OrganizationFieldsInput
+	fieldChanged := false
+	if prepareFields != nil {
+		fields, fieldChanged, err = prepareFields(bounded, v, actor)
+		if err != nil {
+			return out, err
+		}
+	}
+	if v.Organization.Name == r.Name && v.Organization.Slug == r.Slug && !fieldChanged {
+		return out, ErrConflict
+	}
+	if prepareFields != nil {
+		if err = bounded.Err(); err != nil {
+			return out, err
+		}
+		if observed.ValidateAt(s.config.Clock.Now()) != nil {
+			return out, ErrForbidden
+		}
+	}
 	v.Organization.Name, v.Organization.Slug = strings.Clone(r.Name), strings.Clone(r.Slug)
-	return s.command(r.CommandID, Update, r.CorrelationID, observed, r.Authentication.Bearer, v.Organization, v.Actor, Member{}, identity.User{ID: actor, TenantID: r.Authentication.TenantID}, ""), nil
+	out = s.command(r.CommandID, Update, r.CorrelationID, observed, r.Authentication.Bearer, v.Organization, v.Actor, Member{}, identity.User{ID: actor, TenantID: r.Authentication.TenantID}, "")
+	out.state.input.OrganizationFields = fields
+	if fields.Profile != (OrganizationFieldsProfile{}) {
+		out.state.input.Binding.SchemaID = out.state.input.Descriptor().SchemaID
+	}
+	return out, nil
 }
 func (s *Service) PrepareRemoveMember(ctx context.Context, r MemberRequest) (Command, error) {
 	return s.prepareMember(ctx, r, RemoveMember)
@@ -583,7 +615,7 @@ func (s *Service) Execute(ctx context.Context, c Command, work UnitOfWork) (out 
 		if x.Operation == ActiveSet {
 			org = ""
 		}
-		return StoreResult{OrganizationID: org, MemberID: x.TargetUser.ID, InvitationID: x.Invitation.Record.ID, Receipt: identity.CommandResult{Binding: x.Binding, Outcome: identity.CommitOutcomeUnknown, Feature: &identity.FeatureReceipt{Operation: x.Operation.Descriptor()}}}
+		return StoreResult{OrganizationID: org, MemberID: x.TargetUser.ID, InvitationID: x.Invitation.Record.ID, Receipt: identity.CommandResult{Binding: x.Binding, Outcome: identity.CommitOutcomeUnknown, Feature: &identity.FeatureReceipt{Operation: x.Descriptor()}}}
 	}
 	defer func() {
 		if recover() != nil {
@@ -649,7 +681,7 @@ func (s *Service) Execute(ctx context.Context, c Command, work UnitOfWork) (out 
 		// unrelated organization policy epoch as the invitation transition.
 		before = x.Invitation.Record.Version
 	}
-	if out.Receipt.Outcome != identity.CommitOutcomeInvalid && (out.Receipt.Validate() != nil || out.Receipt.Binding != x.Binding || out.Receipt.Feature == nil || out.Receipt.Feature.Operation != x.Operation.Descriptor() || out.OrganizationID != resultOrganization || out.MemberID != x.TargetUser.ID || out.InvitationID != x.Invitation.Record.ID || out.Receipt.Outcome == identity.CommitOutcomeCommitted && (out.Receipt.Feature.BeforeVersion != before || out.Receipt.Feature.AfterVersion != before+1)) {
+	if out.Receipt.Outcome != identity.CommitOutcomeInvalid && (out.Receipt.Validate() != nil || out.Receipt.Binding != x.Binding || out.Receipt.Feature == nil || out.Receipt.Feature.Operation != x.Descriptor() || out.OrganizationID != resultOrganization || out.MemberID != x.TargetUser.ID || out.InvitationID != x.Invitation.Record.ID || out.Receipt.Outcome == identity.CommitOutcomeCommitted && (out.Receipt.Feature.BeforeVersion != before || out.Receipt.Feature.AfterVersion != before+1)) {
 		return uncertain(), ErrUnavailable
 	}
 	if out.Receipt.Outcome == identity.CommitOutcomeInvalid && err == nil {

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add the explicit organization-only scalar typed-field command/read profile,
+  preserving comparable snapshots and legacy framing while binding selected
+  schemas and field intent separately from ordinary metadata.
+
 - Expose a bounded [current-member role display](docs/active-role-summary.md)
   retaining static provenance and exact resource/effect role statements.
 
