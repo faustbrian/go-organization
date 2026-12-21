@@ -212,6 +212,7 @@ type operationInvocation struct {
 	prepare                 func(context.Context, *Service, identity.CommandID) (organization.Command, error)
 	prepareNative           func(context.Context, *Service, identity.CommandID) (PreparedCommand, error)
 	teamSelectionCSRF       *session.CSRFToken
+	deletionPlan            *deletionPlanInvocation
 }
 
 func (p *operationInvocation) feature() kernel.FeatureRegistration {
@@ -236,6 +237,11 @@ func (s *operationServiceState) compose(p *operationInvocation) (*Service, error
 		}
 		actor.operationRestore = p.restoreInput
 		actor.teamSelectionCSRF = p.teamSelectionCSRF
+		if p.deletionPlan != nil {
+			actor.deletionPlanCustody = true
+			actor.operationInput = p.deletionPlan.prepare
+			actor.operationRestore = p.deletionPlan.restore
+		}
 	}
 	// A Work binds the exact per-invocation participant, so it needs its own
 	// immutable registry. This finite profile selects audit's native defaults

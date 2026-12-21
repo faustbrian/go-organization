@@ -75,7 +75,8 @@ type Contributor struct {
 	operationInput func(context.Context, kernel.RequestKeyPreparationBinding, identity.RequestIntent) ([]byte, error)
 	// Only the same isolated facade participant can decode its own retained
 	// ciphertext. Ordinary native contributors preserve generic recovery.
-	operationRestore func(context.Context, kernel.RequestKeyPreparationBinding, []byte) (identity.CommandBinding, error)
+	operationRestore    func(context.Context, kernel.RequestKeyPreparationBinding, []byte) (identity.CommandBinding, error)
+	deletionPlanCustody bool
 	// Only an isolated natural-removal invocation selects optional exact-effect
 	// correlation. Ordinary explicit team commands keep their original INSERT.
 	naturalTeamRemove bool
@@ -181,6 +182,9 @@ func (p *Contributor) FeatureOperations() []identity.FeatureOperation {
 		return []identity.FeatureOperation{organization.ApplyDomainProof.Descriptor()}
 	}
 	ops := []identity.FeatureOperation{organization.Create.Descriptor(), organization.Update.Descriptor(), organization.AddMember.Descriptor(), organization.UpdateMember.Descriptor(), organization.RemoveMember.Descriptor(), organization.LeaveMember.Descriptor()}
+	if p != nil && p.deletionPlanCustody {
+		ops = append(ops, organization.Delete.Descriptor())
+	}
 	if p != nil && p.organizationFields != (organization.OrganizationFieldsProfile{}) {
 		ops = append(ops, organizationFieldsDescriptor(organization.Create), organizationFieldsDescriptor(organization.Update))
 	}
@@ -361,6 +365,11 @@ func (p *Contributor) decode(command identity.Command) (nativeCommand, error) {
 		return bad()
 	}
 	op := organization.Operation(s.Binding.OperationID)
+	// Original plan retention selects only the request-key codec. It must not
+	// enable deletion before current hold authority and native admission exist.
+	if op == organization.Delete {
+		return bad()
+	}
 	if s.Binding.ActorKind != authorization.SubjectUser || s.Binding.PolicyID != p.config.PolicyID || s.Binding.PolicyVersion != p.config.PolicyVersion {
 		return bad()
 	}

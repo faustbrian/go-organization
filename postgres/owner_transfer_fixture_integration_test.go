@@ -98,6 +98,11 @@ func transferProofSource(t *testing.T, ctx context.Context, pool *database.Pool,
 			targets = append(targets, passwordpg.ReauthenticationTarget{Purpose: "identity.password.verify", Action: string(op), Audience: transferAudience})
 		}
 	}
+	// Only the selected deletion-plan witness requests this genuine producer
+	// target. Ordinary transfer and archive/restore fixtures stay unchanged.
+	if len(lifecycle) > 1 && lifecycle[1] {
+		targets = append(targets, passwordpg.ReauthenticationTarget{Purpose: "identity.password.verify", Action: string(organization.Delete), Audience: transferAudience})
+	}
 	install("identity_password", history)
 	install("transfer_admission", riskpg.DurableCounterMigrationSource{Schema: "transfer_admission", Version: 1})
 	material := func() []byte {

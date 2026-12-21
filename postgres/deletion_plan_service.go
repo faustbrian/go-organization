@@ -1,0 +1,299 @@
+package postgres
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"slices"
+	"strconv"
+	"time"
+
+	auth "github.com/faustbrian/go-authentication/v3"
+	"github.com/faustbrian/go-authorization/v3"
+	identity "github.com/faustbrian/go-identity"
+	passwordpg "github.com/faustbrian/go-identity/password/postgres"
+	kernel "github.com/faustbrian/go-identity/postgres"
+	organization "github.com/faustbrian/go-organization"
+)
+
+// DeletionPlanConfig selects code-free original plan custody only. The manifest
+// records required contracts, not consumer registration or acknowledgement.
+// Primary authenticates the genuine self/session/action-bound password proof;
+// Retain does not consume it and does not authorize or admit deletion.
+type DeletionPlanConfig struct {
+	Profile organization.DeletionPreparationConfig
+	Primary *passwordpg.ActionPrimarySource
+}
+
+// DeletionPlanRequest selects one original scoped request and plan generation.
+// Keep the exact key, intent and original proof projection for read/retry. The
+// original command ID comes only from the coordinator's immutable mapping.
+type DeletionPlanRequest struct {
+	Authentication      organization.Authentication
+	IdempotencyKey      identity.IdempotencyKey
+	Key                 organization.DeletionPlanKey
+	OrganizationVersion uint64
+	CorrelationID       string
+	Proof               auth.ReauthenticationProof
+}
+
+// DeletionPlanCustody projects authenticated acknowledged original metadata.
+// It is not DeletionPreparation, executable authority or a cascade receipt.
+type DeletionPlanCustody struct{ state *deletionPlanProjection }
+
+func (c DeletionPlanCustody) Original() (identity.CommandBinding, organization.DeletionPlan, error) {
+	if c.state == nil {
+		return identity.CommandBinding{}, organization.DeletionPlan{}, organization.ErrInvalidInput
+	}
+	return c.state.Binding, c.state.Plan, nil
+}
+
+// DeletionPlanService uses the existing native request-key mapping and retained
+// envelope keys. It owns no transaction, journal, table, process or goroutine.
+// Retained metadata never refreshes proof/session expiry or proves hold status.
+type DeletionPlanService struct {
+	operations *operationServiceState
+	config     DeletionPlanConfig
+}
+
+// The root constructor validates the shared immutable profile without IO.
+// No organization hold owner exists yet, so this deliberately unavailable
+// reader must never turn missing hold state into native deletion admission.
+type unavailableDeletionAdmission struct{}
+
+func (unavailableDeletionAdmission) ReadDeletionPlan(context.Context, organization.DeletionPlanQuery) (organization.DeletionPlanObservation, error) {
+	return organization.DeletionPlanObservation{}, organization.ErrUnavailable
+}
+
+func NewDeletionPlanService(source *OperationService, c DeletionPlanConfig) (*DeletionPlanService, error) {
+	if source == nil || source.state == nil || c.Primary == nil || !c.Primary.Matches(string(organization.Delete), c.Profile.ProofAudience) {
+		return nil, organization.ErrInvalidInput
+	}
+	state := source.state()
+	if state == nil || state.source == nil || state.source.participant == nil || state.source.participant.config.Lifecycle.Version != 1 {
+		return nil, organization.ErrInvalidInput
+	}
+	if _, err := organization.NewDeletionPreparer(state.source.core, unavailableDeletionAdmission{}, c.Profile); err != nil {
+		return nil, organization.ErrInvalidInput
+	}
+	c.Profile.Consumers = slices.Clone(c.Profile.Consumers)
+	return &DeletionPlanService{operations: state, config: c}, nil
+}
+
+// Retain acknowledges one immutable native input mapping. Its preparation
+// callback performs bounded current reads and envelope encryption only. No risk
+// debit, domain mutation, proof consumption, audit/outbox or deletion occurs.
+// Matching retry returns the saved plan, never a new archive time/generation.
+func (s *DeletionPlanService) Retain(ctx context.Context, r DeletionPlanRequest) (DeletionPlanCustody, error) {
+	got, _, err := s.original(ctx, r, retainDeletionPlan)
+	return got, err
+}
+
+// ReadOriginal observes an acknowledged mapping without allocation, preparation
+// callbacks or writes. Authorized absence returns found=false. Current owner,
+// archived organization, read/delete policy and exact request-admission policy
+// are required even when the original proof is now expired or consumed.
+func (s *DeletionPlanService) ReadOriginal(ctx context.Context, r DeletionPlanRequest) (DeletionPlanCustody, bool, error) {
+	return s.original(ctx, r, readDeletionPlan)
+}
+
+type deletionPlanInvocation struct {
+	owner   *DeletionPlanService
+	request DeletionPlanRequest
+	service *Service
+	intent  identity.RequestIntent
+	failure error
+}
+
+type deletionPlanLookup uint8
+
+const (
+	retainDeletionPlan deletionPlanLookup = iota + 1
+	readDeletionPlan
+)
+
+func (s *DeletionPlanService) original(ctx context.Context, r DeletionPlanRequest, mode deletionPlanLookup) (DeletionPlanCustody, bool, error) {
+	if ctx == nil || s == nil || s.operations == nil || r.Key.Validate() != nil || r.Key.TenantID != r.Authentication.TenantID || r.OrganizationVersion == 0 || r.OrganizationVersion == ^uint64(0) || !scope(r.CorrelationID) {
+		return DeletionPlanCustody{}, false, organization.ErrInvalidInput
+	}
+	bounded, cancel := context.WithTimeout(ctx, s.operations.source.config.Core.MaximumDuration)
+	defer cancel()
+	actor, _, err := s.observe(bounded, r)
+	if err != nil {
+		return DeletionPlanCustody{}, false, err
+	}
+	intent, err := s.intent(r)
+	if err != nil {
+		return DeletionPlanCustody{}, false, err
+	}
+	p := &deletionPlanInvocation{owner: s, request: r, intent: intent}
+	p.service, err = s.operations.compose(&operationInvocation{state: s.operations, op: organization.Delete, deletionPlan: p})
+	if err != nil {
+		return DeletionPlanCustody{}, false, err
+	}
+	feature := kernel.FeatureRegistration{Contributor: p.service.participant.Descriptor(), Operation: organization.Delete.Descriptor()}
+	scope := kernel.RequestKeyScope{TenantID: r.Key.TenantID, ActorID: identity.ActorID(actor), ActorKind: authorization.SubjectUser, Method: "POST", RouteID: string(organization.Delete)}
+	caller := authorization.DecisionContext{PolicyRevision: authorization.Revision(s.operations.config.RequestKeys.Policy.PolicyVersion), CorrelationID: r.CorrelationID, Request: authorization.Request{Tenant: authorization.TenantID(r.Key.TenantID), Subject: authorization.Subject{Kind: authorization.SubjectUser, ID: authorization.SubjectID(actor)}, Action: authorization.Action(organization.Delete), Resource: authorization.Resource{Type: "identity.request-admission", ID: authorization.ResourceID(organization.Delete)}}}
+	var binding kernel.RequestKeyPreparationBinding
+	var wire []byte
+	found := true
+	if mode == retainDeletionPlan {
+		binding, wire, err = p.service.config.Coordinator.ResolvePreparedRequestKey(bounded, scope, r.IdempotencyKey, intent, caller, feature, p.service.participant)
+	} else {
+		binding, wire, found, err = p.service.config.Coordinator.ReadPreparedRequestKey(bounded, scope, r.IdempotencyKey, intent, caller, feature, p.service.participant)
+	}
+	defer clear(wire)
+	if err != nil {
+		if p.failure != nil {
+			err = p.failure
+		}
+		return DeletionPlanCustody{}, false, operationError(bounded, err)
+	}
+	if !found {
+		return DeletionPlanCustody{}, false, nil
+	}
+	projection, err := p.open(bounded, binding, wire)
+	if err != nil {
+		return DeletionPlanCustody{}, false, err
+	}
+	if _, _, err = s.observe(bounded, r); err != nil {
+		return DeletionPlanCustody{}, false, err
+	}
+	return DeletionPlanCustody{state: &projection}, true, nil
+}
+
+func (s *DeletionPlanService) intent(r DeletionPlanRequest) (identity.RequestIntent, error) {
+	fields := lifecycleOperationFields(organization.LifecycleOperationRequest{OrganizationID: r.Key.OrganizationID, OrganizationVersion: r.OrganizationVersion, Reason: "deletion-plan", Proof: r.Proof}, organization.LifecycleConfig{Version: s.config.Profile.Version, ProofAudience: s.config.Profile.ProofAudience})
+	profile := s.config.Profile
+	profile.Consumers = slices.Clone(profile.Consumers)
+	slices.SortFunc(profile.Consumers, func(a, b organization.DeletionConsumerContract) int {
+		if a.ID < b.ID {
+			return -1
+		}
+		if a.ID > b.ID {
+			return 1
+		}
+		return 0
+	})
+	profileWire, err := json.Marshal(profile)
+	if err != nil {
+		return identity.RequestIntent{}, organization.ErrInvalidInput
+	}
+	profileDigest := sha256.Sum256(profileWire)
+	fields = append(fields, text("deletion-cascade", string(r.Key.CascadeID)), number("deletion-generation", r.Key.Generation), text("deletion-profile", hex.EncodeToString(profileDigest[:])), text("configuration", s.operations.config.ConfigurationID))
+	intent, err := identity.NewRequestIntent(fields)
+	if err != nil {
+		return identity.RequestIntent{}, organization.ErrInvalidInput
+	}
+	return intent, nil
+}
+
+// observe uses the existing password-session/current owner lifecycle read and
+// a distinct current delete action decision. No hold-free admission is returned.
+func (s *DeletionPlanService) observe(ctx context.Context, r DeletionPlanRequest) (identity.UserID, organization.View, error) {
+	view, err := s.operations.source.GetLifecycle(ctx, organization.ReadRequest{Authentication: r.Authentication, OrganizationID: r.Key.OrganizationID, CorrelationID: r.CorrelationID})
+	if err != nil {
+		return "", organization.View{}, err
+	}
+	if view.LifecycleState != organization.LifecycleArchived || view.Organization.Active || view.Actor.Role != organization.RoleOwner || !view.Actor.Active || view.OwnerCount == 0 {
+		return "", organization.View{}, organization.ErrForbidden
+	}
+	if view.Organization.Version != r.OrganizationVersion {
+		return "", organization.View{}, organization.ErrConflict
+	}
+	core := s.operations.source.config.Core
+	decision, err := s.operations.source.config.Authorization.Decide(ctx, authorization.DecisionContext{PolicyRevision: authorization.Revision(core.PolicyVersion), CorrelationID: r.CorrelationID, Request: authorization.Request{Subject: authorization.Subject{Kind: authorization.SubjectUser, ID: authorization.SubjectID(view.Actor.UserID)}, Action: authorization.Action(organization.Delete), Resource: authorization.Resource{Type: "organization", ID: authorization.ResourceID(r.Key.OrganizationID), Attributes: authorization.Attributes{"organization.policy-version": authorization.StringValue(strconv.FormatUint(view.Organization.Version, 10))}}, Tenant: authorization.TenantID(r.Key.TenantID), Environment: authorization.Environment{Time: core.Clock.Now()}}})
+	if err != nil {
+		return "", organization.View{}, operationError(ctx, err)
+	}
+	if decision.Outcome != authorization.Allow || decision.Revision != authorization.Revision(core.PolicyVersion) {
+		return "", organization.View{}, organization.ErrForbidden
+	}
+	return view.Actor.UserID, view, ctx.Err()
+}
+
+func (p *deletionPlanInvocation) prepare(ctx context.Context, b kernel.RequestKeyPreparationBinding, intent identity.RequestIntent) (wire []byte, err error) {
+	defer func() {
+		if err != nil {
+			p.failure = err
+		}
+	}()
+	expected, ok := p.intent.Fields()
+	actual, actualOK := intent.Fields()
+	if !ok || !actualOK || !reflect.DeepEqual(expected, actual) {
+		return nil, organization.ErrInvalidInput
+	}
+	actor, _, err := p.owner.observe(ctx, p.request)
+	if err != nil {
+		return nil, err
+	}
+	op := organization.Delete.Descriptor()
+	core := p.service.config.Core
+	binding := identity.CommandBinding{CommandID: b.Admission.CommandID, TenantID: p.request.Key.TenantID, UserID: actor, ActorID: identity.ActorID(actor), ActorKind: authorization.SubjectUser, RecordID: string(p.request.Key.OrganizationID), OperationID: op.OperationID, SchemaID: op.SchemaID, SchemaVersion: op.SchemaVersion, PolicyID: core.PolicyID, PolicyVersion: core.PolicyVersion, CorrelationID: p.request.CorrelationID}
+	primary, err := p.owner.config.Primary.Prepare(ctx, passwordpg.ActionPrimaryRequest{TenantID: binding.TenantID, CommandID: binding.CommandID, RecordID: binding.RecordID, Session: p.request.Authentication.Bearer, Proof: p.request.Proof, Caller: transferCaller(binding, core.Clock.Now())})
+	if err != nil {
+		return nil, operationError(ctx, err)
+	}
+	if _, err = primary.Command(binding, nil); err != nil {
+		return nil, operationError(ctx, err)
+	}
+	var archivedAt time.Time
+	err = p.service.participant.repository.pool.Raw().QueryRow(ctx, `SELECT lifecycle_changed_at FROM organization.organizations WHERE tenant_id=$1 AND organization_id=$2 AND version=$3::numeric AND state='archived'`, string(binding.TenantID), binding.RecordID, strconv.FormatUint(p.request.OrganizationVersion, 10)).Scan(&archivedAt)
+	if err != nil {
+		return nil, storageError(ctx, err)
+	}
+	profile := p.owner.config.Profile
+	record := deletionPlanRecord{Binding: binding, Plan: organization.DeletionPlanSpec{Key: p.request.Key, OrganizationVersion: p.request.OrganizationVersion, ProfileVersion: profile.Version, ArchivedAt: archivedAt.UTC(), ConsumerManifestVersion: profile.ConsumerManifestVersion, Consumers: profile.Consumers}}
+	return sealDeletionPlan(ctx, p.owner.operations.crypto, p.owner.operations.config.Custody.active, p.owner.operations.config.ConfigurationID, b, record, profile)
+}
+
+func (p *deletionPlanInvocation) open(ctx context.Context, b kernel.RequestKeyPreparationBinding, wire []byte) (deletionPlanProjection, error) {
+	projection, err := openDeletionPlan(ctx, p.owner.operations.crypto, p.owner.operations.config.ConfigurationID, b, wire, p.request.Key, p.request.OrganizationVersion, p.owner.config.Profile)
+	if err != nil {
+		return deletionPlanProjection{}, err
+	}
+	if projection.Binding.PolicyID != p.service.config.Core.PolicyID {
+		return deletionPlanProjection{}, organization.ErrUnavailable
+	}
+	return projection, nil
+}
+
+func (p *deletionPlanInvocation) restore(ctx context.Context, b kernel.RequestKeyPreparationBinding, wire []byte) (identity.CommandBinding, error) {
+	projection, err := p.open(ctx, b, wire)
+	if err != nil {
+		return identity.CommandBinding{}, err
+	}
+	return projection.Binding, nil
+}
+
+func (DeletionPlanCustody) Format(s fmt.State, _ rune) {
+	_, _ = s.Write([]byte("organization.postgres.DeletionPlanCustody(redacted)"))
+}
+func (DeletionPlanCustody) MarshalJSON() ([]byte, error) {
+	return nil, organization.ErrSensitiveSerialization
+}
+func (DeletionPlanService) Format(s fmt.State, _ rune) {
+	_, _ = s.Write([]byte("organization.postgres.DeletionPlanService(redacted)"))
+}
+func (DeletionPlanService) MarshalJSON() ([]byte, error) {
+	return nil, organization.ErrSensitiveSerialization
+}
+
+func (DeletionPlanConfig) Format(s fmt.State, _ rune) {
+	_, _ = s.Write([]byte("organization.postgres.DeletionPlanConfig(redacted)"))
+}
+func (DeletionPlanConfig) MarshalJSON() ([]byte, error) {
+	return nil, organization.ErrSensitiveSerialization
+}
+func (DeletionPlanConfig) MarshalText() ([]byte, error) {
+	return nil, organization.ErrSensitiveSerialization
+}
+func (DeletionPlanService) MarshalText() ([]byte, error) {
+	return nil, organization.ErrSensitiveSerialization
+}
+func (DeletionPlanCustody) MarshalText() ([]byte, error) {
+	return nil, organization.ErrSensitiveSerialization
+}
