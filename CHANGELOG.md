@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Expose a bounded [current-member role display](docs/active-role-summary.md)
+  retaining static provenance and exact resource/effect role statements.
+
 - Select [exact current-recipient invitation metadata](invitation_get_mine.md)
   using the existing ListMine authority and projection. Owner-only Get and the
   existing list/cursor contracts are unchanged.
