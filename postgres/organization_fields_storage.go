@@ -83,6 +83,8 @@ func scanOrganizationFields(rows organizationFieldRows) (organization.Organizati
 				return organization.OrganizationFieldsInput{}, organization.ErrUnavailable
 			}
 			value.Scalar.Bool = boolean
+		case identity.AttributeTime, identity.AttributeStringList:
+			return organization.OrganizationFieldsInput{}, organization.ErrUnavailable
 		default:
 			return organization.OrganizationFieldsInput{}, organization.ErrUnavailable
 		}
@@ -114,6 +116,9 @@ func (r *Repository) ReadOrganizationFields(ctx context.Context, q organization.
 	if err != nil {
 		return organization.OrganizationFieldsSnapshot{}, storageError(bounded, err)
 	}
+	// The scanner closes before the generation reread; pgx Rows.Close also
+	// permits this unconditional caller-owned cleanup on every return path.
+	defer rows.Close()
 	fields, err := scanOrganizationFields(rows)
 	if err != nil {
 		return organization.OrganizationFieldsSnapshot{}, storageError(bounded, err)
@@ -208,6 +213,8 @@ func organizationFieldsValueArguments(tenant, org string, ordinal int16, value i
 		integer = value.Value.Scalar.Int64
 	case identity.AttributeBool:
 		boolean = value.Value.Scalar.Bool
+	case identity.AttributeTime, identity.AttributeStringList:
+		return nil, identity.ConflictError{}
 	default:
 		return nil, identity.ConflictError{}
 	}

@@ -85,6 +85,8 @@ func (p *Contributor) decodeOrganizationFields(values map[string]identity.Featur
 				return bad()
 			}
 			update.Value.Scalar.Int64 = value.Int64
+		case identity.AttributeTime, identity.AttributeStringList:
+			return bad()
 		default:
 			return bad()
 		}
