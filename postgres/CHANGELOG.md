@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Expose selected typed organization create and update through the existing
+  original-key operation owner and recovery contract. Keep legacy framing and
+  the separate guarded typed-field read unchanged.
+
 - Persist the opt-in ordinary organization scalar field profile through the
   original create/update/get owners, with a forward side-table migration,
   exact selected command framing and unchanged raw behavior.
