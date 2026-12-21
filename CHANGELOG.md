@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add typed organization-field create and update operation requests using the
+  original request key and selected recovery descriptor. Preserve existing
+  raw operation requests; native selected execution is a separate consumer.
+
 - Add an optional immutable [OAuth2 provider-role snapshot time](docs/provider-role-snapshot-time.md)
   variant with explicit endpoint contract and policy, carried only by a distinct
   grant-set type that legacy native writers cannot accept. Preserve issuer
