@@ -10,7 +10,8 @@ import (
 )
 
 // ObserveSCIMManagedReconcileDirectoryTeamMembership reads one exact mapped
-// Group/team/User contribution inside the original SCIM dry-run Apply Work.
+// Group/team/User contribution inside the original SCIM dry-run Apply Work or
+// separately selected Group-add preparation Apply/final-check invocation.
 // It retains ObserveDirectoryTeamMembership's independent Local and Source
 // semantics and current target versions. A missing/foreign target denies with
 // no observation; a missing source returns Version zero. This does not read or
@@ -26,10 +27,15 @@ func (r *Repository) ObserveSCIMManagedReconcileDirectoryTeamMembership(ctx cont
 	if r == nil || r.pool == nil || ctx == nil || owner == nil || !source.validate() {
 		return DirectoryTeamMembershipObservation{}, organization.ErrInvalidInput
 	}
-	if err := w.RequireFeatureCommand(ctx, owner, command); err != nil {
+	binding, registration, lifecycle, err := w.FeatureScope(owner)
+	if registration == kernel.SCIMManagedReconcileGroupAddRegistration() && err == nil {
+		err = w.RequireFeatureExecutionCommand(ctx, owner, command)
+	} else {
+		err = w.RequireFeatureCommand(ctx, owner, command)
+	}
+	if err != nil {
 		return DirectoryTeamMembershipObservation{}, err
 	}
-	binding, registration, lifecycle, err := w.FeatureScope(owner)
 	spec, feature := command.Feature()
 	_, final := owner.(kernel.FeatureCommitContributor)
 	if err != nil || !feature || !final {
@@ -78,6 +84,9 @@ func (r *Repository) ObserveSCIMManagedReconcileDirectoryTeamMembership(ctx cont
 }
 
 func requireSCIMGroupMembershipObservationScope(binding identity.CommandBinding, registration kernel.FeatureRegistration, lifecycle kernel.LifecyclePlan, spec identity.FeatureCommandSpec, source DirectoryTeamGrantScope) error {
+	if registration == kernel.SCIMManagedReconcileGroupAddRegistration() {
+		return requireSCIMGroupAddObservationScope(binding, registration, lifecycle, spec, source)
+	}
 	if !source.validate() {
 		return identity.ForbiddenError{}
 	}

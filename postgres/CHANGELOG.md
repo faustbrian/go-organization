@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Admit only the distinct selected SCIM Group-add preparation to exact mapped
+  source observation in its original Apply/final-check Work. Keep User/dry-run
+  profiles separate; this adds no grant writer or query.
+
 - Expose the exact registered SCIM Group reconciliation observation through
   existing directory-team membership attribution and organization Work.
   Preserve local grants and the separate User observation profile.
