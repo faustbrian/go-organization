@@ -117,6 +117,11 @@ func (p *Contributor) ApplyFeature(ctx context.Context, w kernel.Work, command i
 			return identity.FeatureReceipt{}, e
 		}
 	}
+	if c.teamFields.Profile != (organization.TeamFieldsProfile{}) {
+		if e = p.writeTeamFields(ctx, w, c); e != nil {
+			return identity.FeatureReceipt{}, e
+		}
+	}
 	if c.directoryImport != nil && c.org.Version != 0 {
 		// A source-only write has no sequential organization effect. The
 		// original coordinator journal and mandatory phase records commit

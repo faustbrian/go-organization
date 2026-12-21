@@ -1,5 +1,12 @@
 # go-organization/postgres
 
+## Selected team typed fields
+
+The opt-in [ordinary team field profile](team_fields.md) adds original-key
+typed create/update and a separate current field view on the existing native
+team owner. Apply its additive migration before selecting
+`ContributorConfig.TeamFields`; legacy raw team behavior stays unchanged.
+
 ## Selected organization typed fields
 
 The opt-in [ordinary organization field profile](organization_fields.md) adds

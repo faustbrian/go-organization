@@ -51,7 +51,16 @@ func (p *Contributor) changeTeam(ctx context.Context, w kernel.Work, c nativeCom
 	}
 	if c.operation == organization.UpdateTeam {
 		if name == c.team.Name {
-			return identity.ConflictError{}
+			if c.teamFields.Profile == (organization.TeamFieldsProfile{}) {
+				return identity.ConflictError{}
+			}
+			changed, err := p.teamFieldsChanged(ctx, w, c)
+			if err != nil {
+				return err
+			}
+			if !changed {
+				return identity.ConflictError{}
+			}
 		}
 		n, e := w.Exec(ctx, `UPDATE organization.teams SET name=$4,version=version+1 WHERE tenant_id=$1 AND organization_id=$2 AND team_id=$3 AND version=$5::numeric AND version<18446744073709551615`, string(b.TenantID), string(c.org.ID), string(c.team.ID), c.team.Name, version)
 		if e != nil {

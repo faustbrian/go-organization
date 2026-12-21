@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Persist the opt-in ordinary team scalar field profile through the existing
+  original-key create/update/read owners and same native Work, with a forward
+  side-table migration, exact selected framing and unchanged raw behavior.
+
 - Add explicitly selected [OAuth2 provider-role snapshot persistence](provider_role_snapshot.md)
   in the original callback Work, reusing existing grant/member/source owners.
   Optional forward schema retains distinct evidence without reinterpreting

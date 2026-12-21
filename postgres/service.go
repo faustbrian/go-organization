@@ -49,6 +49,7 @@ type Service struct {
 	contributors       []kernel.ContributorDescriptor
 	teamPreferences    *sessionpg.Repository
 	organizationFields *organization.OrganizationFieldsService
+	teamFields         *organization.TeamFieldsService
 }
 
 func NewService(p *Contributor, c ServiceConfig) (*Service, error) {
@@ -112,6 +113,12 @@ func NewService(p *Contributor, c ServiceConfig) (*Service, error) {
 	service := &Service{core: core, participant: p, config: c, contributors: selected, teamPreferences: teamPreferences}
 	if p.config.OrganizationFields != nil {
 		service.organizationFields, e = organization.NewOrganizationFieldsService(core, *p.config.OrganizationFields)
+		if e != nil {
+			return nil, e
+		}
+	}
+	if p.config.TeamFields != nil {
+		service.teamFields, e = organization.NewTeamFieldsService(core, *p.config.TeamFields)
 		if e != nil {
 			return nil, e
 		}
@@ -639,6 +646,9 @@ func unknown(b identity.CommandBinding) identity.CommandResult {
 	op := organization.Operation(b.OperationID).Descriptor()
 	if b.SchemaID == organizationFieldsCommandSchema {
 		op = organizationFieldsDescriptor(organization.Operation(b.OperationID))
+	}
+	if b.SchemaID == teamFieldsCommandSchema {
+		op = teamFieldsDescriptor(organization.Operation(b.OperationID))
 	}
 	if organization.Operation(b.OperationID) == directoryOrganizationImport {
 		op = directoryOrganizationImportOperation()

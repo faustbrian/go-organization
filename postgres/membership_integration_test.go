@@ -83,6 +83,7 @@ type orgFixture struct {
 	directoryImport                organizationpg.DirectoryOrganizationImportConfig
 	directoryImportDenyCreate      *atomic.Bool
 	organizationFields             *organization.OrganizationFieldsConfig
+	teamFields                     *organization.TeamFieldsConfig
 	// executionBudget, when set, replaces the fixture's default coordinator
 	// and core execution timeouts. It is test configuration only.
 	executionBudget time.Duration
@@ -278,7 +279,7 @@ func (f *orgFixture) composeWithTenantLimit(t *testing.T, maximum uint64) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	f.participant, e = organizationpg.NewContributor(repository, organizationpg.ContributorConfig{Session: sessionpg.Config{Schema: "organization_sessions", MaximumDuration: time.Second}, Profile: f.profile, LookupKeys: map[uint32]session.DigestKey{1: f.key}, PolicyID: "organization", PolicyVersion: 1, MaximumMembers: 100, MaximumPerUser: 100, MaximumPerTenant: maximum, Teams: f.teams, Domains: f.domains, DomainEvidence: f.domainEvidence, DynamicRoles: f.dynamicRoles, OwnerTransferPrimary: f.ownerTransferPrimary, Lifecycle: f.lifecycle, ArchivePrimary: f.archivePrimary, RestorePrimary: f.restorePrimary, DirectoryImport: f.directoryImport, OrganizationFields: f.organizationFields})
+	f.participant, e = organizationpg.NewContributor(repository, organizationpg.ContributorConfig{Session: sessionpg.Config{Schema: "organization_sessions", MaximumDuration: time.Second}, Profile: f.profile, LookupKeys: map[uint32]session.DigestKey{1: f.key}, PolicyID: "organization", PolicyVersion: 1, MaximumMembers: 100, MaximumPerUser: 100, MaximumPerTenant: maximum, Teams: f.teams, Domains: f.domains, DomainEvidence: f.domainEvidence, DynamicRoles: f.dynamicRoles, OwnerTransferPrimary: f.ownerTransferPrimary, Lifecycle: f.lifecycle, ArchivePrimary: f.archivePrimary, RestorePrimary: f.restorePrimary, DirectoryImport: f.directoryImport, OrganizationFields: f.organizationFields, TeamFields: f.teamFields})
 	if e != nil {
 		t.Fatal(e)
 	}

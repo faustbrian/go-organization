@@ -24,6 +24,12 @@ func organizationFieldsDescriptor(op organization.Operation) identity.FeatureOpe
 
 func (p *Contributor) organizationCommandDescriptor(b identity.CommandBinding) identity.FeatureOperation {
 	op := organization.Operation(b.OperationID)
+	if b.SchemaID == teamFieldsCommandSchema {
+		if p == nil || p.teamFields == (organization.TeamFieldsProfile{}) {
+			return identity.FeatureOperation{}
+		}
+		return teamFieldsDescriptor(op)
+	}
 	if b.SchemaID == organizationFieldsCommandSchema {
 		if p == nil || p.organizationFields == (organization.OrganizationFieldsProfile{}) {
 			return identity.FeatureOperation{}
