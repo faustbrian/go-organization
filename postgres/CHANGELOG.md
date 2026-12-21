@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Expose the selected current-member role display through the existing
+  native graph and distinct display policy action.
+
 - Add exact native recipient invitation metadata selection using the existing
   verified-identifier reader, safe projection and installed invitation primary
   key. Preserve owner-only metadata and legacy recipient paging.
