@@ -6,6 +6,7 @@ import (
 
 	identity "github.com/faustbrian/go-identity"
 	organization "github.com/faustbrian/go-organization"
+	"github.com/jackc/pgx/v5"
 )
 
 var _ organization.InvitationListMineReader = (*InvitationRepository)(nil)
@@ -28,13 +29,21 @@ func (r *InvitationRepository) ReadInvitationsMine(ctx context.Context, q organi
 	if r == nil || ctx == nil || r.organizations == nil || !scope(string(q.TenantID)) || !scope(string(q.RecipientID)) || q.After != "" && !scope(string(q.After)) || q.Limit < 1 || q.Limit > 200 {
 		return organization.InvitationListMineSnapshot{}, organization.ErrInvalidInput
 	}
+	return r.readInvitationsMine(ctx, q.TenantID, q.RecipientID, int(q.Limit)+1, func(bounded context.Context, ids, versions []string) (pgx.Rows, error) {
+		return r.organizations.pool.Raw().Query(bounded, invitationMineSQL, string(q.TenantID), string(q.RecipientID), ids, versions, string(q.After), int32(q.Limit+1))
+	})
+}
+
+// Listing and exact detail share the directory owner's complete current
+// identifier set, row decoder and safe metadata projection.
+func (r *InvitationRepository) readInvitationsMine(ctx context.Context, tenant identity.TenantID, recipient identity.UserID, maximumRows int, query func(context.Context, []string, []string) (pgx.Rows, error)) (organization.InvitationListMineSnapshot, error) {
 	bounded, cancel := context.WithTimeout(ctx, r.organizations.maximum)
 	defer cancel()
-	state, err := r.organizations.directory.GetIdentifierState(bounded, identity.IdentifierQuery{TenantID: q.TenantID, UserID: q.RecipientID, MaximumIdentifiers: 128})
+	state, err := r.organizations.directory.GetIdentifierState(bounded, identity.IdentifierQuery{TenantID: tenant, UserID: recipient, MaximumIdentifiers: 128})
 	if err != nil {
 		return organization.InvitationListMineSnapshot{}, storageError(bounded, err)
 	}
-	if state.User.Validate(q.TenantID) != nil || state.User.ID != q.RecipientID || state.User.Status != identity.StatusActive || state.AuthorityVersion == 0 || len(state.Identifiers) > 128 {
+	if state.User.Validate(tenant) != nil || state.User.ID != recipient || state.User.Status != identity.StatusActive || state.AuthorityVersion == 0 || len(state.Identifiers) > 128 {
 		return organization.InvitationListMineSnapshot{}, organization.ErrForbidden
 	}
 	out := organization.InvitationListMineSnapshot{Recipient: state.User, IdentifierAuthorityVersion: state.AuthorityVersion, Identifiers: make([]organization.InvitationRecipientIdentifier, 0), Invitations: make([]organization.Invitation, 0)}
@@ -50,14 +59,14 @@ func (r *InvitationRepository) ReadInvitationsMine(ctx context.Context, q organi
 	if len(ids) == 0 {
 		return out, bounded.Err()
 	}
-	rows, err := r.organizations.pool.Raw().Query(bounded, invitationMineSQL, string(q.TenantID), string(q.RecipientID), ids, versions, string(q.After), int32(q.Limit+1))
+	rows, err := query(bounded, ids, versions)
 	if err != nil {
 		return organization.InvitationListMineSnapshot{}, storageError(bounded, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var org organization.ID
-		item := organization.Invitation{TenantID: q.TenantID}
+		item := organization.Invitation{TenantID: tenant}
 		var identifierVersion, version, state string
 		if err = rows.Scan(&org, &item.ID, &item.RecipientUserID, &item.RecipientIdentifierID, &identifierVersion, &item.CreatedBy, &item.Role, &state, &version, &item.ExpiresAt); err != nil {
 			return organization.InvitationListMineSnapshot{}, storageError(bounded, err)
@@ -91,7 +100,7 @@ func (r *InvitationRepository) ReadInvitationsMine(ctx context.Context, q organi
 			}
 			item.IssuedVersion--
 		}
-		if len(out.Invitations) >= int(q.Limit)+1 {
+		if len(out.Invitations) >= maximumRows {
 			return organization.InvitationListMineSnapshot{}, organization.ErrUnavailable
 		}
 		out.Invitations = append(out.Invitations, item)

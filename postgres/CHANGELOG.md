@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add exact native recipient invitation metadata selection using the existing
+  verified-identifier reader, safe projection and installed invitation primary
+  key. Preserve owner-only metadata and legacy recipient paging.
+
 - Read selected static/dynamic role provenance through the original native
   manager/scoped-authority owner, without new role storage or SQL. Static-only
   deployments do not require dynamic-role history; raw role paging is unchanged.

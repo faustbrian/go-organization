@@ -1869,6 +1869,23 @@ are a storage-volume fixture, not issuance evidence. This proves that selected
 access path and populated rollout, not deployed latency, global concurrency,
 production frequency, future retention growth or production write cost.
 
+### Current recipient detail
+
+`InvitationService.GetMine` selects exactly one current-recipient `Invitation`
+using the same native directory, verified identifier ID/version set, safe row
+decoder and current self-list policy as `ListMine`. The owner-only manager Get
+and delivery status path remain distinct. The exact stored selection uses the
+installed tenant/invitation primary key and intersects it with the same current
+recipient and verified identifier scope. No additional migration or index is
+needed and no invitation or delivery state is written.
+
+The selected storage regression exercises both recipient projections over
+8,192 controlled retained invitation rows and compares the directory epoch,
+safe identifiers and exact metadata. Its native query plan checks the installed
+primary key and records measured row work, buffers and timings. These synthetic
+fixtures establish native positive read and query-shape evidence, not genuine
+session issuance or a deployed end-user journey.
+
 ## Optional native teams
 
 Install `TeamMigrationSource{Version: ...}` after the installed organization
