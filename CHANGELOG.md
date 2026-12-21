@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add an explicit ordinary team-field command/read profile on existing team
+  create/update/get authority, with exact versions and a separate typed
+  projection. Preserve raw no-op conflicts, comparable snapshots and existing
+  organization-field framing; native selected execution remains a consumer.
+
 - Add typed organization-field create and update operation requests using the
   original request key and selected recovery descriptor. Preserve existing
   raw operation requests; native selected execution is a separate consumer.

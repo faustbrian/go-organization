@@ -358,6 +358,9 @@ type CommandInput struct {
 	// OrganizationFields is nonzero only for the selected ordinary metadata
 	// profile; absent profiles retain their original native command fields.
 	OrganizationFields OrganizationFieldsInput
+	// TeamFields is independently selected on exact create/update team commands.
+	// A zero profile preserves the original team command framing.
+	TeamFields TeamFieldsInput
 }
 
 type commandState struct {
@@ -378,6 +381,7 @@ func (c Command) Input() (CommandInput, error) {
 	x.DynamicRole.Statements = slices.Clone(x.DynamicRole.Statements)
 	x.DynamicRoles = x.DynamicRoles.clone()
 	x.OrganizationFields.Values = slices.Clone(x.OrganizationFields.Values)
+	x.TeamFields.Values = slices.Clone(x.TeamFields.Values)
 	return x, nil
 }
 func (Command) Format(s fmt.State, _ rune) {

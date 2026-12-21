@@ -81,6 +81,13 @@ type OrganizationFieldsInput struct {
 // selected field intent. Native registration must explicitly admit this profile.
 func (in CommandInput) Descriptor() identity.FeatureOperation {
 	d := in.Operation.Descriptor()
+	if in.TeamFields.Profile != (TeamFieldsProfile{}) {
+		if in.OrganizationFields.Profile != (OrganizationFieldsProfile{}) || in.Operation != CreateTeam && in.Operation != UpdateTeam {
+			return identity.FeatureOperation{}
+		}
+		d.SchemaID = "organization-team-fields"
+		return d
+	}
 	if in.OrganizationFields.Profile != (OrganizationFieldsProfile{}) {
 		if in.Operation != Create && in.Operation != Update {
 			return identity.FeatureOperation{}
@@ -94,28 +101,32 @@ func (in CommandInput) Descriptor() identity.FeatureOperation {
 // profile emits no fields, preserving legacy command bytes. The native owner
 // must still validate its configured schema and complete 128-field envelope.
 func (in OrganizationFieldsInput) FeatureFields() ([]identity.FeatureField, error) {
-	if in.Profile == (OrganizationFieldsProfile{}) {
-		if len(in.Values) != 0 {
+	return ordinaryFieldsFeatureFields("organization.fields", in.Profile, in.Values)
+}
+
+func ordinaryFieldsFeatureFields(namespace string, profile OrganizationFieldsProfile, fields []identity.AttributeUpdate) ([]identity.FeatureField, error) {
+	if profile == (OrganizationFieldsProfile{}) {
+		if len(fields) != 0 {
 			return nil, ErrInvalidInput
 		}
 		return nil, nil
 	}
-	if !safeID(in.Profile.SchemaID) || in.Profile.SchemaVersion == 0 || in.Profile.Fingerprint == ([32]byte{}) {
+	if !safeID(profile.SchemaID) || profile.SchemaVersion == 0 || profile.Fingerprint == ([32]byte{}) {
 		return nil, ErrInvalidInput
 	}
-	values, err := organizationFieldScalars(in.Values)
+	values, err := organizationFieldScalars(fields)
 	if err != nil {
 		return nil, err
 	}
 	out := []identity.FeatureField{
-		{Name: "organization.fields.schema-id", Value: identity.FeatureValue{Kind: identity.FeatureText, Text: in.Profile.SchemaID}},
-		{Name: "organization.fields.schema-version", Value: identity.FeatureValue{Kind: identity.FeatureUint64, Uint64: uint64(in.Profile.SchemaVersion)}},
-		{Name: "organization.fields.fingerprint", Value: identity.FeatureValue{Kind: identity.FeatureText, Text: hex.EncodeToString(in.Profile.Fingerprint[:])}},
-		{Name: "organization.fields.count", Value: identity.FeatureValue{Kind: identity.FeatureUint64, Uint64: uint64(len(values))}},
+		{Name: namespace + ".schema-id", Value: identity.FeatureValue{Kind: identity.FeatureText, Text: profile.SchemaID}},
+		{Name: namespace + ".schema-version", Value: identity.FeatureValue{Kind: identity.FeatureUint64, Uint64: uint64(profile.SchemaVersion)}},
+		{Name: namespace + ".fingerprint", Value: identity.FeatureValue{Kind: identity.FeatureText, Text: hex.EncodeToString(profile.Fingerprint[:])}},
+		{Name: namespace + ".count", Value: identity.FeatureValue{Kind: identity.FeatureUint64, Uint64: uint64(len(values))}},
 	}
 	for i, value := range values {
-		prefix := "organization.fields.f" + strconv.Itoa(i)
-		out = append(out, identity.FeatureField{Name: prefix + "-name", Value: identity.FeatureValue{Kind: identity.FeatureText, Text: in.Values[i].Name}}, identity.FeatureField{Name: prefix + "-value", Value: value})
+		prefix := namespace + ".f" + strconv.Itoa(i)
+		out = append(out, identity.FeatureField{Name: prefix + "-name", Value: identity.FeatureValue{Kind: identity.FeatureText, Text: fields[i].Name}}, identity.FeatureField{Name: prefix + "-value", Value: value})
 	}
 	// This is FeatureCommandSpec's exact named-scalar accounting, including
 	// the selected schema header and field-name/value entries, not JSON length.

@@ -39,6 +39,10 @@ func (s *Service) PrepareDeleteTeam(ctx context.Context, r DeleteTeamRequest) (C
 }
 
 func (s *Service) prepareTeamLifecycle(ctx context.Context, r UpdateTeamRequest, op Operation) (out Command, err error) {
+	return s.prepareTeamLifecycleFields(ctx, r, op, nil)
+}
+
+func (s *Service) prepareTeamLifecycleFields(ctx context.Context, r UpdateTeamRequest, op Operation, prepareFields func(context.Context, View, identity.UserID) (TeamFieldsInput, bool, error)) (out Command, err error) {
 	defer func() {
 		if recover() != nil {
 			out, err = Command{}, ErrUnavailable
@@ -69,7 +73,18 @@ func (s *Service) prepareTeamLifecycle(ctx context.Context, r UpdateTeamRequest,
 	if err = s.authorize(bounded, actor, r.Authentication.TenantID, r.OrganizationID, v.Organization.Version, op, r.CorrelationID); err != nil {
 		return out, err
 	}
-	if v.Organization.Version != r.OrganizationVersion || v.Team.Version != r.TeamVersion || op == UpdateTeam && v.Team.Name == r.Name {
+	if v.Organization.Version != r.OrganizationVersion || v.Team.Version != r.TeamVersion {
+		return out, ErrConflict
+	}
+	var fields TeamFieldsInput
+	fieldChanged := false
+	if prepareFields != nil {
+		fields, fieldChanged, err = prepareFields(bounded, v, actor)
+		if err != nil {
+			return out, err
+		}
+	}
+	if op == UpdateTeam && v.Team.Name == r.Name && !fieldChanged {
 		return out, ErrConflict
 	}
 	if op == UpdateTeam {
@@ -84,5 +99,9 @@ func (s *Service) prepareTeamLifecycle(ctx context.Context, r UpdateTeamRequest,
 	out = s.command(r.CommandID, op, r.CorrelationID, observed, r.Authentication.Bearer, v.Organization, v.Actor, Member{}, identity.User{ID: actor, TenantID: r.Authentication.TenantID}, "")
 	out.state.input.Binding.SchemaID = op.Descriptor().SchemaID
 	out.state.input.Team, out.state.input.Teams = v.Team, s.config.Teams
+	out.state.input.TeamFields = fields
+	if fields.Profile != (TeamFieldsProfile{}) {
+		out.state.input.Binding.SchemaID = out.state.input.Descriptor().SchemaID
+	}
 	return out, nil
 }
