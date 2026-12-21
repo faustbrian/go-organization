@@ -483,6 +483,13 @@ inserts require restarting. No page escapes on late identity/session/policy or
 invitation withdrawal; original session freshness is never renewed. Retained
 invitation metadata itself grants neither membership nor acceptance authority.
 
+`GetMine(InvitationGetMineRequest)` is the separately selected recipient detail
+profile of invitation get. It returns one `Invitation` using exactly the
+existing ListMine policy decision, current verified identifier and session
+rechecks, and natural-expiry projection. Select it with an
+`InvitationGetMineReader`; existing `Get` remains the organization owner's
+separate delivery-metadata read. See [recipient detail](invitation_get_mine.md).
+
 ## Lifecycle and ownership
 
 Supply a real native stateful opaque bearer session with verified single-factor

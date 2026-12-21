@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Select [exact current-recipient invitation metadata](invitation_get_mine.md)
+  using the existing ListMine authority and projection. Owner-only Get and the
+  existing list/cursor contracts are unchanged.
+
 - Add immutable static/dynamic [role-directory provenance](role_directory.md)
   with current-manager policy admission and scoped continuations. Preserve the
   static Role enum, exact dynamic resource/effect statements and raw role APIs.

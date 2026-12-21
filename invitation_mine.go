@@ -3,6 +3,7 @@ package organization
 import (
 	"context"
 	"crypto/sha256"
+	"time"
 
 	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
@@ -120,48 +121,14 @@ func (s *InvitationService) listMine(ctx context.Context, r InvitationListMineRe
 		return out, ErrUnavailable
 	}
 	q := InvitationListMineQuery{TenantID: r.Authentication.TenantID, RecipientID: actor, After: after, Limit: r.Limit}
-	before, err := reader.ReadInvitationsMine(bounded, q)
+	before, now, err := s.readCurrentInvitationsMine(bounded, observed, invitationMineRead{
+		query: q, correlationID: r.CorrelationID, authenticate: authenticate,
+		read: func(ctx context.Context) (InvitationListMineSnapshot, error) {
+			return reader.ReadInvitationsMine(ctx, q)
+		},
+	})
 	if err != nil {
-		return out, publicError(bounded, err)
-	}
-	if !validInvitationsMine(before, q) {
-		return out, ErrUnavailable
-	}
-	for _, i := range before.Invitations {
-		if s.base.config.ValidateCanonicalID(bounded, i.ID) != nil || s.base.config.ValidateCanonicalID(bounded, i.OrganizationID) != nil {
-			return out, ErrUnavailable
-		}
-	}
-	before.Identifiers = append([]InvitationRecipientIdentifier(nil), before.Identifiers...)
-	before.Invitations = append([]Invitation(nil), before.Invitations...)
-	for range 2 {
-		decision, e := s.base.policy.Decide(bounded, authorization.DecisionContext{PolicyRevision: authorization.Revision(s.base.config.PolicyVersion), CorrelationID: r.CorrelationID, Request: authorization.Request{Tenant: authorization.TenantID(q.TenantID), Subject: authorization.Subject{Kind: authorization.SubjectUser, ID: authorization.SubjectID(actor)}, Action: authorization.Action(InvitationListMine), Resource: authorization.Resource{Type: "identity.user", ID: authorization.ResourceID(actor)}, Environment: authorization.Environment{Time: s.base.config.Clock.Now()}}})
-		if e != nil {
-			return out, publicError(bounded, e)
-		}
-		if decision.Outcome != authorization.Allow || decision.Revision != authorization.Revision(s.base.config.PolicyVersion) {
-			return out, ErrForbidden
-		}
-	}
-	if _, current, e := authenticate(bounded); e != nil || current != actor {
-		if e != nil {
-			return out, e
-		}
-		return out, ErrForbidden
-	}
-	afterRead, err := reader.ReadInvitationsMine(bounded, q)
-	if err != nil {
-		return out, publicError(bounded, err)
-	}
-	if !sameInvitationsMine(before, afterRead) {
-		return out, ErrForbidden
-	}
-	if bounded.Err() != nil {
-		return out, bounded.Err()
-	}
-	now := s.base.config.Clock.Now()
-	if observed.ValidateAt(now) != nil {
-		return out, ErrForbidden
+		return out, err
 	}
 	count := len(before.Invitations)
 	if count > int(r.Limit) {
@@ -169,15 +136,82 @@ func (s *InvitationService) listMine(ctx context.Context, r InvitationListMineRe
 	}
 	out.Invitations = make([]Invitation, count)
 	for n := range out.Invitations {
-		out.Invitations[n] = before.Invitations[n]
-		if out.Invitations[n].Status == InvitationPending && !now.Before(out.Invitations[n].ExpiresAt) {
-			out.Invitations[n].Status = InvitationExpired
-		}
+		out.Invitations[n] = projectMineInvitation(before.Invitations[n], now)
 	}
 	if len(before.Invitations) > count {
 		out.NextCursor = InvitationCursor(encodeOrganizationCursor(scope, out.Invitations[count-1].ID))
 	}
 	return out, nil
+}
+
+type invitationMineRead struct {
+	query         InvitationListMineQuery
+	exactID       ID
+	correlationID string
+	authenticate  func(context.Context) (session.GetResult, identity.UserID, error)
+	read          func(context.Context) (InvitationListMineSnapshot, error)
+}
+
+// Every recipient read uses the very same existing user-level ListMine policy,
+// current verified identifiers and original session freshness. Selecting a
+// single invitation changes only the metadata projection, never the authority.
+func (s *InvitationService) readCurrentInvitationsMine(ctx context.Context, observed session.GetResult, selected invitationMineRead) (InvitationListMineSnapshot, time.Time, error) {
+	var zero InvitationListMineSnapshot
+	q := selected.query
+	before, err := selected.read(ctx)
+	if err != nil {
+		return zero, time.Time{}, publicError(ctx, err)
+	}
+	if !validInvitationsMine(before, q) {
+		return zero, time.Time{}, ErrUnavailable
+	}
+	if selected.exactID != "" && (len(before.Invitations) > 1 || len(before.Invitations) == 1 && before.Invitations[0].ID != selected.exactID) {
+		return zero, time.Time{}, ErrUnavailable
+	}
+	for _, i := range before.Invitations {
+		if s.base.config.ValidateCanonicalID(ctx, i.ID) != nil || s.base.config.ValidateCanonicalID(ctx, i.OrganizationID) != nil {
+			return zero, time.Time{}, ErrUnavailable
+		}
+	}
+	before.Identifiers = append([]InvitationRecipientIdentifier(nil), before.Identifiers...)
+	before.Invitations = append([]Invitation(nil), before.Invitations...)
+	for range 2 {
+		decision, e := s.base.policy.Decide(ctx, authorization.DecisionContext{PolicyRevision: authorization.Revision(s.base.config.PolicyVersion), CorrelationID: selected.correlationID, Request: authorization.Request{Tenant: authorization.TenantID(q.TenantID), Subject: authorization.Subject{Kind: authorization.SubjectUser, ID: authorization.SubjectID(q.RecipientID)}, Action: authorization.Action(InvitationListMine), Resource: authorization.Resource{Type: "identity.user", ID: authorization.ResourceID(q.RecipientID)}, Environment: authorization.Environment{Time: s.base.config.Clock.Now()}}})
+		if e != nil {
+			return zero, time.Time{}, publicError(ctx, e)
+		}
+		if decision.Outcome != authorization.Allow || decision.Revision != authorization.Revision(s.base.config.PolicyVersion) {
+			return zero, time.Time{}, ErrForbidden
+		}
+	}
+	if _, current, e := selected.authenticate(ctx); e != nil || current != q.RecipientID {
+		if e != nil {
+			return zero, time.Time{}, e
+		}
+		return zero, time.Time{}, ErrForbidden
+	}
+	afterRead, err := selected.read(ctx)
+	if err != nil {
+		return zero, time.Time{}, publicError(ctx, err)
+	}
+	if !sameInvitationsMine(before, afterRead) {
+		return zero, time.Time{}, ErrForbidden
+	}
+	if ctx.Err() != nil {
+		return zero, time.Time{}, ctx.Err()
+	}
+	now := s.base.config.Clock.Now()
+	if observed.ValidateAt(now) != nil {
+		return zero, time.Time{}, ErrForbidden
+	}
+	return before, now, nil
+}
+
+func projectMineInvitation(i Invitation, now time.Time) Invitation {
+	if i.Status == InvitationPending && !now.Before(i.ExpiresAt) {
+		i.Status = InvitationExpired
+	}
+	return i
 }
 
 func validInvitationsMine(s InvitationListMineSnapshot, q InvitationListMineQuery) bool {
