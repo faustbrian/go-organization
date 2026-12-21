@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add explicitly selected [OAuth2 provider-role snapshot persistence](provider_role_snapshot.md)
+  in the original callback Work, reusing existing grant/member/source owners.
+  Optional forward schema retains distinct evidence without reinterpreting
+  issuer time or changing legacy writer bytes and permissions.
+
 - Expose selected typed organization create and update through the existing
   original-key operation owner and recovery contract. Keep legacy framing and
   the separate guarded typed-field read unchanged.

@@ -22,13 +22,23 @@ const providerRoleGrantField = "organization.sso-provider-role-replacement"
 const providerRoleGrantSetSQL = `SELECT organization_member_version::text,mapping_version::text,provider_generation::text,flow_started_at,assertion_issued_at,to_json(role_ids)::text
 FROM organization.provider_role_grants WHERE tenant_id=$1 AND organization_id=$2 AND user_id=$3 AND provider_id=$4`
 
+const saveIssuerProviderRoleGrantSQL = `INSERT INTO organization.provider_role_grants AS old
+(tenant_id,organization_id,user_id,provider_id,provider_generation,mapping_version,organization_member_version,flow_started_at,assertion_issued_at,role_ids)
+VALUES($1,$2,$3,$4,$5::numeric,$6::numeric,$7::numeric,$8,$9,ARRAY(SELECT value FROM jsonb_array_elements_text($10::jsonb)))
+ON CONFLICT(tenant_id,organization_id,user_id,provider_id) DO UPDATE SET
+provider_generation=EXCLUDED.provider_generation,mapping_version=EXCLUDED.mapping_version,organization_member_version=EXCLUDED.organization_member_version,
+flow_started_at=EXCLUDED.flow_started_at,assertion_issued_at=EXCLUDED.assertion_issued_at,role_ids=EXCLUDED.role_ids
+WHERE old.flow_started_at<EXCLUDED.flow_started_at AND old.assertion_issued_at<=EXCLUDED.assertion_issued_at
+AND old.provider_generation<=EXCLUDED.provider_generation AND old.mapping_version<=EXCLUDED.mapping_version
+AND old.organization_member_version<=EXCLUDED.organization_member_version`
+
 // ProviderRoleGrantUpdate binds one exact managed replacement to the original
 // active member observation and the selected provider source generation. Zero
 // is invalid. It is not authentication, a renewable lease, or a durable result.
 type ProviderRoleGrantUpdate struct{ state *providerRoleGrantUpdateState }
 
 type providerRoleGrantUpdateState struct {
-	grants                      organization.ProviderRoleGrantSet
+	grants                      providerRoleReplacement
 	member                      organization.CredentialAuthorityObservation
 	generation                  uint64
 	expectedOrganizationVersion uint64
@@ -41,14 +51,19 @@ type providerRoleGrantUpdateState struct {
 // expectedOrganizationVersion is the original aggregate version for no policy
 // change, or its exact successor. Apply independently verifies that prediction.
 func NewProviderRoleGrantUpdate(grants organization.ProviderRoleGrantSet, member organization.CredentialAuthorityObservation, generation, expectedOrganizationVersion uint64) (ProviderRoleGrantUpdate, error) {
+	state, err := newProviderRoleGrantUpdateState(issuerProviderRoleReplacement{grants}, member, generation, expectedOrganizationVersion, "organization.provider-role-replacement.v1\x00")
+	return ProviderRoleGrantUpdate{state: state}, err
+}
+
+func newProviderRoleGrantUpdateState(grants providerRoleReplacement, member organization.CredentialAuthorityObservation, generation, expectedOrganizationVersion uint64, domain string) (*providerRoleGrantUpdateState, error) {
 	input, valid := grants.Value()
 	if !valid || generation == 0 || member.Actor.Version != input.MemberVersion ||
 		member.Validate(providerRoleMemberQuery(input.Scope), member.VerifiedAt) != nil {
-		return ProviderRoleGrantUpdate{}, organization.ErrInvalidInput
+		return nil, organization.ErrInvalidInput
 	}
 	if expectedOrganizationVersion != member.Version &&
 		(member.Version == math.MaxUint64 || expectedOrganizationVersion != member.Version+1) {
-		return ProviderRoleGrantUpdate{}, organization.ErrInvalidInput
+		return nil, organization.ErrInvalidInput
 	}
 	wire, err := json.Marshal(struct {
 		Grants                      organization.ProviderRoleGrantInput
@@ -57,14 +72,14 @@ func NewProviderRoleGrantUpdate(grants organization.ProviderRoleGrantSet, member
 		ExpectedOrganizationVersion uint64
 	}{input, member, generation, expectedOrganizationVersion})
 	if err != nil {
-		return ProviderRoleGrantUpdate{}, organization.ErrInvalidInput
+		return nil, organization.ErrInvalidInput
 	}
 	hash := sha256.New()
-	_, _ = hash.Write([]byte("organization.provider-role-replacement.v1\x00"))
+	_, _ = hash.Write([]byte(domain))
 	_, _ = hash.Write(wire)
 	var fingerprint [32]byte
 	copy(fingerprint[:], hash.Sum(nil))
-	return ProviderRoleGrantUpdate{&providerRoleGrantUpdateState{grants, member, generation, expectedOrganizationVersion, fingerprint}}, nil
+	return &providerRoleGrantUpdateState{grants, member, generation, expectedOrganizationVersion, fingerprint}, nil
 }
 
 // PrepareProviderRoleGrantUpdate predicts the post-Apply aggregate version from
@@ -148,16 +163,19 @@ func (r *Repository) ApplySAMLProviderRoleGrantUpdate(ctx context.Context, w ker
 type providerRoleGrantAccountFence func(context.Context, kernel.Work, kernel.FeatureExecutionContributor, identity.Command, organization.ProviderRoleGrantScope) error
 
 func (r *Repository) applyProviderRoleGrantUpdate(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, command identity.Command, update ProviderRoleGrantUpdate, requireAccount providerRoleGrantAccountFence) error {
-	if r == nil || r.pool == nil || ctx == nil || update.state == nil {
+	return r.applyProviderRoleReplacement(ctx, w, owner, command, update.state, requireAccount, providerRoleGrantField)
+}
+
+func (r *Repository) applyProviderRoleReplacement(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, command identity.Command, u *providerRoleGrantUpdateState, requireAccount providerRoleGrantAccountFence, fieldName string) error {
+	if r == nil || r.pool == nil || ctx == nil || u == nil {
 		return identity.ForbiddenError{}
 	}
 	if err := w.RequireFeatureCommand(ctx, owner, command); err != nil {
 		return err
 	}
-	u := update.state
 	input, _ := u.grants.Value()
 	feature, _ := command.Feature()
-	if !matchesProviderRoleGrantField(feature.Fields, u.fingerprint) {
+	if !matchesProviderRoleGrantFieldName(feature.Fields, u.fingerprint, fieldName) {
 		return identity.ForbiddenError{}
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.maximum)
@@ -200,9 +218,9 @@ func matchesSAMLProviderRoleAccount(account identity.Account, scope organization
 	return err == nil && account.Provider == namespace
 }
 
-func matchesProviderRoleGrantField(fields []identity.FeatureField, digest [32]byte) bool {
+func matchesProviderRoleGrantFieldName(fields []identity.FeatureField, digest [32]byte, name string) bool {
 	for _, field := range fields {
-		if field.Name == providerRoleGrantField {
+		if field.Name == name {
 			return field.Value.Kind == identity.FeatureBytes && bytes.Equal(field.Value.Bytes, digest[:])
 		}
 	}
@@ -337,7 +355,7 @@ func scanProviderRoleGrantSet(rows providerRoleGrantRows, err error, scope organ
 func (r *Repository) persistProviderRoleGrantUpdate(ctx context.Context, w kernel.Work, update *providerRoleGrantUpdateState, input organization.ProviderRoleGrantInput) error {
 	scope := input.Scope
 	tenant, org, user := string(scope.TenantID), string(scope.OrganizationID), string(scope.UserID)
-	previous, oldGeneration, exists, err := readProviderRoleGrantSet(ctx, w, scope)
+	previous, oldGeneration, exists, err := readProviderRoleReplacement(ctx, w, scope, update.grants)
 	if err != nil {
 		return err
 	}
@@ -373,7 +391,8 @@ AND role_id IN (SELECT value FROM jsonb_array_elements_text($3::jsonb))`, tenant
 			return identity.ForbiddenError{}
 		}
 	}
-	expectedVersion, err := providerRoleOrganizationVersion(update.member.Version, input, update.generation, previous, oldGeneration, exists)
+	oldInput, _ := previous.Value()
+	expectedVersion, err := providerRoleOrganizationVersionInput(update.member.Version, input, update.generation, oldInput, oldGeneration, exists)
 	if err != nil {
 		return identity.ConflictError{}
 	}
@@ -400,6 +419,10 @@ WHERE tenant_id=$1 AND organization_id=$2 AND version=$3::numeric AND credential
 
 func providerRoleOrganizationVersion(version uint64, input organization.ProviderRoleGrantInput, generation uint64, previous organization.ProviderRoleGrantSet, oldGeneration uint64, exists bool) (uint64, error) {
 	old, _ := previous.Value()
+	return providerRoleOrganizationVersionInput(version, input, generation, old, oldGeneration, exists)
+}
+
+func providerRoleOrganizationVersionInput(version uint64, input organization.ProviderRoleGrantInput, generation uint64, old organization.ProviderRoleGrantInput, oldGeneration uint64, exists bool) (uint64, error) {
 	oldCurrent := exists && old.MemberVersion == input.MemberVersion && old.MappingVersion == input.MappingVersion && oldGeneration == generation
 	changesAuthority := len(input.RoleIDs) != 0
 	if oldCurrent {
@@ -439,16 +462,22 @@ WHERE tenant_id=$1 AND organization_id=$2 AND user_id=$3 AND authorization_versi
 }
 
 func saveProviderRoleGrantUpdate(ctx context.Context, w kernel.Work, update *providerRoleGrantUpdateState, input organization.ProviderRoleGrantInput, roles string) error {
+	var err error
+	switch update.grants.(type) {
+	case issuerProviderRoleReplacement:
+		err = saveIssuerProviderRoleGrantUpdate(ctx, w, update, input, roles)
+	case snapshotProviderRoleReplacement:
+		err = saveOAuth2ProviderRoleSnapshot(ctx, w, update, input, roles)
+	}
+	if err != nil {
+		return err
+	}
+	return checkProviderRoleGrantWriteTime(ctx, w, update, input)
+}
+
+func saveIssuerProviderRoleGrantUpdate(ctx context.Context, w kernel.Work, update *providerRoleGrantUpdateState, input organization.ProviderRoleGrantInput, roles string) error {
 	scope := input.Scope
-	n, err := w.Exec(ctx, `INSERT INTO organization.provider_role_grants AS old
-(tenant_id,organization_id,user_id,provider_id,provider_generation,mapping_version,organization_member_version,flow_started_at,assertion_issued_at,role_ids)
-VALUES($1,$2,$3,$4,$5::numeric,$6::numeric,$7::numeric,$8,$9,ARRAY(SELECT value FROM jsonb_array_elements_text($10::jsonb)))
-ON CONFLICT(tenant_id,organization_id,user_id,provider_id) DO UPDATE SET
-provider_generation=EXCLUDED.provider_generation,mapping_version=EXCLUDED.mapping_version,organization_member_version=EXCLUDED.organization_member_version,
-flow_started_at=EXCLUDED.flow_started_at,assertion_issued_at=EXCLUDED.assertion_issued_at,role_ids=EXCLUDED.role_ids
-WHERE old.flow_started_at<EXCLUDED.flow_started_at AND old.assertion_issued_at<=EXCLUDED.assertion_issued_at
-AND old.provider_generation<=EXCLUDED.provider_generation AND old.mapping_version<=EXCLUDED.mapping_version
-AND old.organization_member_version<=EXCLUDED.organization_member_version`, string(scope.TenantID), string(scope.OrganizationID), string(scope.UserID), string(scope.ProviderID),
+	n, err := w.Exec(ctx, saveIssuerProviderRoleGrantSQL, string(scope.TenantID), string(scope.OrganizationID), string(scope.UserID), string(scope.ProviderID),
 		update.generation, input.MappingVersion, input.MemberVersion, input.OriginalFlowStartedAt, input.AssertedAt, roles)
 	if err != nil {
 		return err
@@ -456,6 +485,10 @@ AND old.organization_member_version<=EXCLUDED.organization_member_version`, stri
 	if n != 1 {
 		return identity.ConflictError{}
 	}
+	return nil
+}
+
+func checkProviderRoleGrantWriteTime(ctx context.Context, w kernel.Work, update *providerRoleGrantUpdateState, input organization.ProviderRoleGrantInput) error {
 	now, err := w.DatabaseTime(ctx)
 	if err != nil {
 		return err
