@@ -1,5 +1,12 @@
 # go-organization/postgres
 
+## Selected organization typed fields
+
+The opt-in [ordinary organization field profile](organization_fields.md) adds
+typed create/update/get using the same native command, version, Work and audit
+owners. Apply its additive migration before selecting
+`ContributorConfig.OrganizationFields`. Existing raw methods remain unchanged.
+
 ## Native operation team list
 
 `OperationService.ListTeams(ctx, organization.TeamReadRequest{...})` uses the

@@ -52,6 +52,9 @@ type ContributorConfig struct {
 	// selected browser synchronizer, independent of active-organization writes.
 	ActiveTeam      *ActiveTeamConfig
 	DirectoryImport DirectoryOrganizationImportConfig
+	// OrganizationFields selects the separately migrated ordinary scalar
+	// metadata schema. Nil keeps original command framing and all raw paths.
+	OrganizationFields *organization.OrganizationFieldsConfig
 }
 
 // ActiveTeamConfig selects the trusted browser synchronizer key for native
@@ -90,6 +93,7 @@ type Contributor struct {
 	teamSelection         *sessionpg.TeamSelectionEffect
 	teamSelectionCSRF     *session.CSRFToken
 	ssoEvidence           *ssoDomainEvidenceProfile
+	organizationFields    organization.OrganizationFieldsProfile
 }
 
 var _ kernel.FeatureCommitContributor = (*Contributor)(nil)
@@ -119,6 +123,17 @@ func NewContributor(repository *Repository, c ContributorConfig) (*Contributor, 
 	c.LookupKeys = keys
 	c.DynamicRoles.Catalog = slices.Clone(c.DynamicRoles.Catalog)
 	participant := &Contributor{repository: repository, config: c}
+	if c.OrganizationFields != nil {
+		selected := *c.OrganizationFields
+		profile, err := selected.Profile()
+		if err != nil {
+			return nil, err
+		}
+		selected.Schema.Fields = slices.Clone(selected.Schema.Fields)
+		selected.RedactionReasons = slices.Clone(selected.RedactionReasons)
+		participant.config.OrganizationFields = &selected
+		participant.organizationFields = profile
+	}
 	if c.ActiveOrganization {
 		var err error
 		participant.selection, err = sessionpg.NewOrganizationSelectionEffect(c.Session, sessionpg.OrganizationPasswordSessionAdmission{Profile: c.Profile, Authority: repository})
@@ -149,6 +164,9 @@ func (p *Contributor) FeatureOperations() []identity.FeatureOperation {
 		return []identity.FeatureOperation{organization.ApplyDomainProof.Descriptor()}
 	}
 	ops := []identity.FeatureOperation{organization.Create.Descriptor(), organization.Update.Descriptor(), organization.AddMember.Descriptor(), organization.UpdateMember.Descriptor(), organization.RemoveMember.Descriptor(), organization.LeaveMember.Descriptor()}
+	if p != nil && p.organizationFields != (organization.OrganizationFieldsProfile{}) {
+		ops = append(ops, organizationFieldsDescriptor(organization.Create), organizationFieldsDescriptor(organization.Update))
+	}
 	if p != nil && p.config.DirectoryImport.valid() {
 		ops = append(ops, directoryOrganizationImportOperation())
 	}
@@ -213,6 +231,7 @@ type nativeCommand struct {
 	selection                               session.OrganizationSelectionCommand
 	activeTeam                              *activeTeamMutation
 	directoryImport                         *directoryOrganizationImportIntent
+	organizationFields                      organization.OrganizationFieldsInput
 }
 
 func text(name, value string) identity.FeatureField {
@@ -252,6 +271,16 @@ func (p *Contributor) mapCommand(c organization.Command) (identity.Command, erro
 		return identity.Command{}, organization.ErrForbidden
 	}
 	f = append(f, membershipFields(x)...)
+	if x.OrganizationFields.Profile != (organization.OrganizationFieldsProfile{}) {
+		if x.OrganizationFields.Profile != p.organizationFields || x.Operation != organization.Create && x.Operation != organization.Update {
+			return identity.Command{}, organization.ErrInvalidInput
+		}
+		fields, err := x.OrganizationFields.FeatureFields()
+		if err != nil {
+			return identity.Command{}, err
+		}
+		f = append(f, fields...)
+	}
 	if isDynamicRoleMutation(x.Operation) {
 		fields, err := p.dynamicRoleFields(x)
 		if err != nil {
@@ -284,7 +313,7 @@ func (p *Contributor) mapCommand(c organization.Command) (identity.Command, erro
 			f = append(f, number("team-lifecycle-version", x.Teams.LifecycleVersion))
 		}
 	}
-	return identity.NewFeatureSessionCommand(identity.FeatureCommandSpec{Binding: x.Binding, Operation: x.Operation.Descriptor(), Fields: f}, x.Bearer)
+	return identity.NewFeatureSessionCommand(identity.FeatureCommandSpec{Binding: x.Binding, Operation: x.Descriptor(), Fields: f}, x.Bearer)
 }
 
 func membershipFields(x organization.CommandInput) []identity.FeatureField {
@@ -310,7 +339,7 @@ func (p *Contributor) decode(command identity.Command) (nativeCommand, error) {
 	if op == organization.TeamActiveSet {
 		return p.decodeActiveTeamSelection(s)
 	}
-	if s.Operation != op.Descriptor() || s.Operation.Validate() != nil {
+	if s.Operation != p.organizationCommandDescriptor(s.Binding) || s.Operation.Validate() != nil {
 		return bad()
 	}
 	if op == organization.ActiveSet {
@@ -347,6 +376,15 @@ func (p *Contributor) decode(command identity.Command) (nativeCommand, error) {
 		}
 	}
 	want := 16
+	var selectedFields organization.OrganizationFieldsInput
+	if s.Operation.SchemaID == organizationFieldsCommandSchema {
+		var err error
+		selectedFields, err = p.decodeOrganizationFields(values)
+		if err != nil {
+			return bad()
+		}
+		want += 4 + 2*len(selectedFields.Values)
+	}
 	if isLifecycleMutation(op) {
 		want += 3
 	}
@@ -499,6 +537,7 @@ func (p *Contributor) decode(command identity.Command) (nativeCommand, error) {
 			return bad()
 		}
 	}
+	c.organizationFields = selectedFields
 	return c, nil
 }
 

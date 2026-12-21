@@ -112,6 +112,11 @@ func (p *Contributor) ApplyFeature(ctx context.Context, w kernel.Work, command i
 	if e != nil {
 		return identity.FeatureReceipt{}, e
 	}
+	if c.organizationFields.Profile != (organization.OrganizationFieldsProfile{}) {
+		if e = p.writeOrganizationFields(ctx, w, c); e != nil {
+			return identity.FeatureReceipt{}, e
+		}
+	}
 	if c.directoryImport != nil && c.org.Version != 0 {
 		// A source-only write has no sequential organization effect. The
 		// original coordinator journal and mandatory phase records commit
@@ -180,7 +185,16 @@ func (p *Contributor) update(ctx context.Context, w kernel.Work, c nativeCommand
 	// a fictitious state transition. Tenant serialization also fences the unique
 	// slug check against concurrent create/update without changing its scope.
 	if name == c.org.Name && slug == c.org.Slug {
-		return identity.ConflictError{}
+		if c.organizationFields.Profile == (organization.OrganizationFieldsProfile{}) {
+			return identity.ConflictError{}
+		}
+		changed, err := p.organizationFieldsChanged(ctx, w, c)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			return identity.ConflictError{}
+		}
 	}
 	var duplicate bool
 	rows, e = w.Query(ctx, `SELECT EXISTS(SELECT 1 FROM organization.organizations WHERE tenant_id=$1 AND slug=$2 AND organization_id<>$3)`, string(b.TenantID), c.org.Slug, string(c.org.ID))
@@ -190,8 +204,8 @@ func (p *Contributor) update(ctx context.Context, w kernel.Work, c nativeCommand
 	if duplicate {
 		return identity.ConflictError{}
 	}
-	// Metadata changes advance the existing aggregate/policy epoch, never a
-	// member/global authority or future typed additional fields.
+	// Metadata/selected-field changes advance the existing aggregate/policy
+	// epoch, never a member's or global identity authority.
 	n, e := w.Exec(ctx, `UPDATE organization.organizations SET name=$4,slug=$5,version=version+1 WHERE tenant_id=$1 AND organization_id=$2 AND version=$3::numeric AND version<18446744073709551615 AND state='active'`, string(b.TenantID), string(c.org.ID), strconv.FormatUint(c.org.Version, 10), c.org.Name, c.org.Slug)
 	if e != nil {
 		return e

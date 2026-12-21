@@ -43,11 +43,12 @@ type ServiceConfig struct {
 // ContributorConfig.ActiveOrganization and the selected native session reader;
 // cookie/MFA/passkey selection and an HTTP selection handler are not provided.
 type Service struct {
-	core            *organization.Service
-	participant     *Contributor
-	config          ServiceConfig
-	contributors    []kernel.ContributorDescriptor
-	teamPreferences *sessionpg.Repository
+	core               *organization.Service
+	participant        *Contributor
+	config             ServiceConfig
+	contributors       []kernel.ContributorDescriptor
+	teamPreferences    *sessionpg.Repository
+	organizationFields *organization.OrganizationFieldsService
 }
 
 func NewService(p *Contributor, c ServiceConfig) (*Service, error) {
@@ -108,7 +109,14 @@ func NewService(p *Contributor, c ServiceConfig) (*Service, error) {
 	if len(selected) != owners || counts["identity/postgres"] != 1 || counts["organization/postgres"] != 1 || counts["identity/risk/postgres"] != 1 || counts["audit/postgres"] != 1 || counts["outbox/postgres"] != 1 || p.ssoEvidence != nil && counts["capability/postgres"] != 1 {
 		return nil, organization.ErrInvalidInput
 	}
-	return &Service{core: core, participant: p, config: c, contributors: selected, teamPreferences: teamPreferences}, nil
+	service := &Service{core: core, participant: p, config: c, contributors: selected, teamPreferences: teamPreferences}
+	if p.config.OrganizationFields != nil {
+		service.organizationFields, e = organization.NewOrganizationFieldsService(core, *p.config.OrganizationFields)
+		if e != nil {
+			return nil, e
+		}
+	}
+	return service, nil
 }
 
 // PreparedCommand retains one exact original keyed command and native plan.
@@ -374,7 +382,7 @@ func (s *Service) Recover(ctx context.Context, a organization.Authentication, r 
 	if isTeamLifecycle(op) && s.config.Core.Teams.LifecycleVersion != 1 {
 		return organization.StoreResult{}, organization.ErrForbidden
 	}
-	if b.ValidateFor(op.Descriptor()) != nil || b.ActorKind != authorization.SubjectUser || b.PolicyID != s.config.Core.PolicyID || b.PolicyVersion != s.config.Core.PolicyVersion || b.TenantID != a.TenantID {
+	if b.ValidateFor(s.participant.organizationCommandDescriptor(b)) != nil || b.ActorKind != authorization.SubjectUser || b.PolicyID != s.config.Core.PolicyID || b.PolicyVersion != s.config.Core.PolicyVersion || b.TenantID != a.TenantID {
 		return organization.StoreResult{}, organization.ErrForbidden
 	}
 	bounded, cancel := context.WithTimeout(ctx, s.config.Core.MaximumDuration)
@@ -607,7 +615,7 @@ func (u *unitOfWork) Recover(ctx context.Context, id identity.CommandID) (organi
 		// Only the facade's exact invocation participant opts into real mapped
 		// original recovery. Reuse these current native disclosure fences; a
 		// mapping with no journal remains Unknown, never a reexecution grant.
-		feature := kernel.FeatureRegistration{Contributor: s.participant.Descriptor(), Operation: organization.Operation(b.OperationID).Descriptor()}
+		feature := kernel.FeatureRegistration{Contributor: s.participant.Descriptor(), Operation: s.participant.organizationCommandDescriptor(b)}
 		receipt, e = s.config.Coordinator.RecoverPreparedFeatureCommand(ctx, q, r.caller, feature, s.participant)
 	} else {
 		receipt, e = s.config.Coordinator.RecoverFeatureCommand(ctx, q, r.caller)
@@ -629,6 +637,9 @@ func mutationResult(b identity.CommandBinding, r identity.CommandResult) organiz
 }
 func unknown(b identity.CommandBinding) identity.CommandResult {
 	op := organization.Operation(b.OperationID).Descriptor()
+	if b.SchemaID == organizationFieldsCommandSchema {
+		op = organizationFieldsDescriptor(organization.Operation(b.OperationID))
+	}
 	if organization.Operation(b.OperationID) == directoryOrganizationImport {
 		op = directoryOrganizationImportOperation()
 	}

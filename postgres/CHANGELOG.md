@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Persist the opt-in ordinary organization scalar field profile through the
+  original create/update/get owners, with a forward side-table migration,
+  exact selected command framing and unchanged raw behavior.
+
 - Expose a distinct OAuth2 JIT membership participant using the published
   original-Work creation receipt and existing ordinary membership owner.
 
