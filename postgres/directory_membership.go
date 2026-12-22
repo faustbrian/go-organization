@@ -98,6 +98,8 @@ type directoryMembershipUpdateState struct {
 
 // NewDirectoryMembershipUpdate validates and freezes input before binding it
 // into the original child. It does not authenticate the source or perform IO.
+// Its preflight freshness check on Organization uses the system clock; the
+// repository's apply-time checks use its configured clock and database time.
 func NewDirectoryMembershipUpdate(i DirectoryMembershipInput) (DirectoryMembershipUpdate, error) {
 	s := i.Source
 	recordID, err := s.RecordID()

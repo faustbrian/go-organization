@@ -51,6 +51,8 @@ func (e DirectoryMembershipEffect) ManagedSCIMOrganizationVersion() (uint64, boo
 // independently of contribution versions. This pure constructor authenticates
 // nothing. The source owner must fence directory authority before the canonical
 // organization lock, then its connection, mapping and original User projection.
+// Its preflight freshness check on Organization uses the system clock; the
+// repository's apply-time checks use its configured clock and database time.
 func NewManagedSCIMMembershipWithdrawal(i DirectoryMembershipInput, contributionActive bool, expectedProjectionVersion uint64) (DirectoryMembershipUpdate, error) {
 	return newManagedSCIMMembershipWithdrawal(i, contributionActive, expectedProjectionVersion, managedSCIMMembershipDelete)
 }
@@ -61,6 +63,8 @@ func NewManagedSCIMMembershipWithdrawal(i DirectoryMembershipInput, contribution
 // native PATCH Work must bind the source, subject, actor and exact projection
 // successor. The caller owns validating and applying the inactive projection
 // in that same Work. Construction neither establishes authority nor writes.
+// Its preflight freshness check on Organization uses the system clock; the
+// repository's apply-time checks use its configured clock and database time.
 func NewManagedSCIMMembershipDeactivation(i DirectoryMembershipInput, contributionActive bool, expectedProjectionVersion uint64) (DirectoryMembershipUpdate, error) {
 	return newManagedSCIMMembershipWithdrawal(i, contributionActive, expectedProjectionVersion, managedSCIMMembershipPatchDeactivation)
 }
@@ -72,6 +76,8 @@ func NewManagedSCIMMembershipDeactivation(i DirectoryMembershipInput, contributi
 // Replace Work; omitted active and reactivation do not authorize this effect.
 // The same source, actor, subject and exact projection-successor fences apply.
 // Construction neither establishes authority nor writes.
+// Its preflight freshness check on Organization uses the system clock; the
+// repository's apply-time checks use its configured clock and database time.
 func NewManagedSCIMMembershipReplaceDeactivation(i DirectoryMembershipInput, contributionActive bool, expectedProjectionVersion uint64) (DirectoryMembershipUpdate, error) {
 	return newManagedSCIMMembershipWithdrawal(i, contributionActive, expectedProjectionVersion, managedSCIMMembershipReplaceDeactivation)
 }

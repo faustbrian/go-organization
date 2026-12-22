@@ -48,6 +48,9 @@ func managedSCIMReconcileWithdrawalRegistration() kernel.FeatureRegistration {
 // into the original child before reservation and enlist the normal native
 // lock/apply/final effect checks. Unlike DELETE/PATCH/Replace, this profile
 // forbids a projection lifecycle; its receipt advances only the contribution.
+// Its preflight freshness checks on Organization and Administrator use the
+// system clock; the repository's apply-time checks use its configured clock
+// and database time.
 func NewManagedSCIMReconcileMembershipWithdrawal(i DirectoryMembershipInput, c ManagedSCIMReconcileWithdrawalCustody) (DirectoryMembershipUpdate, error) {
 	bad := func() (DirectoryMembershipUpdate, error) {
 		return DirectoryMembershipUpdate{}, organization.ErrInvalidInput

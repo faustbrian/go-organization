@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/binary"
 	"strconv"
-	"time"
 
 	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
@@ -52,7 +51,7 @@ func (r *Repository) RecoverDirectoryTeamRoleSuccessor(ctx context.Context, sour
 		return zero, err
 	}
 	q := organization.CredentialAuthorityQuery{TenantID: source.Scope.TenantID, OrganizationID: source.Scope.OrganizationID}
-	if original.Validate(q, time.Now().UTC()) != nil || !directoryTeamRoleSuccessorMatches(source, receipt) {
+	if original.Validate(q, r.now()) != nil || !directoryTeamRoleSuccessorMatches(source, receipt) {
 		return zero, organization.ErrForbidden
 	}
 	return r.recoverDirectorySuccessor(ctx, q, original, receipt, directoryTeamRoleSuccessorBinding(source, receipt.Binding))

@@ -153,3 +153,26 @@ func TestDirectoryMembershipSourceRecordIDCopiesDoNotChangeOriginalIdentity(t *t
 		t.Fatalf("copy changed original source %q, update %q, %v", got, update.RecordID(), err)
 	}
 }
+
+// An application clock that trails real time, the case the configured clock
+// targets, stamps observations slightly in the past. The repository-free
+// constructors preflight with the system clock and still accept them.
+func TestDirectoryMembershipConstructorsAcceptTrailingApplicationClock(t *testing.T) {
+	input := directoryMembershipRecordInput()
+	lag := -100 * time.Millisecond
+	input.Organization.ReadStartedAt = input.Organization.ReadStartedAt.Add(lag)
+	input.Organization.VerifiedAt = input.Organization.VerifiedAt.Add(lag)
+	input.Organization.ValidUntil = input.Organization.ValidUntil.Add(lag)
+	if _, err := organizationpg.NewDirectoryMembershipUpdate(input); err != nil {
+		t.Fatal("directory membership grant refused trailing observation", err)
+	}
+	input.Action, input.User = organizationpg.DirectoryMembershipWithdraw, identity.User{}
+	input.MemberVersion, input.MemberAuthorizationVersion, input.ExpectedVersion = 4, 5, 7
+	for _, constructor := range []func(organizationpg.DirectoryMembershipInput, bool, uint64) (organizationpg.DirectoryMembershipUpdate, error){
+		organizationpg.NewManagedSCIMMembershipWithdrawal, organizationpg.NewManagedSCIMMembershipDeactivation, organizationpg.NewManagedSCIMMembershipReplaceDeactivation,
+	} {
+		if _, err := constructor(input, true, 2); err != nil {
+			t.Fatal("managed SCIM withdrawal refused trailing observation", err)
+		}
+	}
+}

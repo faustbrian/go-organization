@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/faustbrian/go-clock"
 	identity "github.com/faustbrian/go-identity"
 	kernel "github.com/faustbrian/go-identity/postgres"
 	migrations "github.com/faustbrian/go-migrations/v3"
@@ -20,8 +21,19 @@ import (
 )
 
 // Config borrows an already migrated PRIMARY pool with a positive read budget
-// no greater than five seconds. There are no defaults, caches or background jobs.
-type Config struct{ MaximumDuration time.Duration }
+// no greater than five seconds. Clock is the optional application clock that
+// stamps credential-authority observations and checks their freshness; nil
+// selects the system clock. Set it to the same clock as the Service's
+// Core.Clock so both sides judge one observation by one clock. It must be safe
+// for concurrent use. Database fences still check database time. The
+// repository-free directory membership constructors (NewDirectoryMembershipUpdate,
+// NewManagedSCIMMembership* and NewManagedSCIMReconcileMembershipWithdrawal)
+// preflight with the system clock; their apply-time checks use this clock and
+// database time. There are no caches or background jobs.
+type Config struct {
+	MaximumDuration time.Duration
+	Clock           clock.Clock
+}
 
 // Repository supplies current uncached membership reads and delegates exact
 // target user reads to the existing identity owner. Pool shutdown stays caller-
@@ -30,6 +42,7 @@ type Repository struct {
 	pool                *database.Pool
 	directory           *kernel.Repository
 	credentialAuthority *credentialauthority.Repository
+	clock               clock.Clock
 	maximum             time.Duration
 	providerRoleGrants  bool
 	directoryTeamRoles  DirectoryTeamRoleAuthority
@@ -46,11 +59,25 @@ func NewRepository(pool *database.Pool, c Config) (*Repository, error) {
 	if err != nil {
 		return nil, organization.ErrInvalidInput
 	}
-	credentials, err := credentialauthority.NewRepository(pool, c.MaximumDuration)
+	now := c.Clock
+	if now == nil {
+		now = clock.System{}
+	}
+	credentials, err := credentialauthority.NewRepositoryWithClock(pool, c.MaximumDuration, now)
 	if err != nil {
 		return nil, organization.ErrInvalidInput
 	}
-	return &Repository{pool: pool, directory: directory, credentialAuthority: credentials, maximum: c.MaximumDuration}, nil
+	return &Repository{pool: pool, directory: directory, credentialAuthority: credentials, clock: now, maximum: c.MaximumDuration}, nil
+}
+
+// now reads the configured application clock for credential-authority
+// freshness checks. A repository built without NewRepository has no clock and
+// returns the zero time, which every observation's Validate refuses.
+func (r *Repository) now() time.Time {
+	if r.clock == nil {
+		return time.Time{}
+	}
+	return r.clock.Now().UTC()
 }
 
 // CredentialAuthority returns this repository's owned primary authority reader
