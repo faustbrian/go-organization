@@ -667,6 +667,9 @@ func (s *Service) Execute(ctx context.Context, c Command, work UnitOfWork) (out 
 	if err := s.authorize(bounded, identity.UserID(x.Binding.ActorID), x.Binding.TenantID, x.Organization.ID, x.Organization.Version, x.Operation, x.Binding.CorrelationID); err != nil {
 		return out, err
 	}
+	if err := s.authorizeMemberRoles(bounded, x); err != nil {
+		return out, err
+	}
 	// An external decision is not a lease: it cannot renew the session owner's
 	// original evidence interval or the invitation's exclusive deadline.
 	now = s.config.Clock.Now()

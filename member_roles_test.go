@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
 	organization "github.com/faustbrian/go-organization"
 )
@@ -108,5 +110,25 @@ func TestUpdateMemberRolesKeepsStaticOnlyConflictAndAuthority(t *testing.T) {
 	}
 	if got := fmt.Sprint(organization.MemberRolesUpdateOperationRequest{DynamicRoleIDs: []organization.ID{"secret-role"}}); strings.Contains(got, "secret-role") {
 		t.Fatal("request formatting disclosed intent")
+	}
+}
+
+func TestUpdateMemberRolesRequiresIndividualGrantDecisions(t *testing.T) {
+	for _, denied := range []organization.Operation{organization.AssignDynamicRole, organization.RevokeDynamicRole} {
+		s, a, _, owner, policy := policyFixtureConfig(t, organization.TeamConfig{}, organization.DomainConfig{}, memberRolesFixtureConfig())
+		var actions []authorization.Action
+		policy.beforeReturn = func() {
+			actions = append(actions, policy.last.Request.Action)
+			policy.outcome = authorization.Allow
+			if policy.last.Request.Action == authorization.Action(denied) {
+				policy.outcome = authorization.Deny
+			}
+		}
+		if _, err := s.PrepareUpdateMemberRoles(t.Context(), memberRequestWithRole(t, a, owner.view.Target.Role), []organization.ID{"auditor"}); !errors.Is(err, organization.ErrForbidden) {
+			t.Fatal("role set admitted without the individual decision", denied, err)
+		}
+		if !slices.Contains(actions, authorization.Action(denied)) {
+			t.Fatal("individual decision was not requested", denied, actions)
+		}
 	}
 }

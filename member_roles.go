@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"slices"
+
+	identity "github.com/faustbrian/go-identity"
 )
 
 // MemberRolesCommandSchema is the distinct command schema of member.update
@@ -98,5 +100,25 @@ func (s *Service) PrepareUpdateMemberRoles(ctx context.Context, r MemberRequest,
 	}
 	out.state.input.MemberRoles = MemberRolesInput{Policy: s.config.DynamicRoles.Fingerprint(), RoleIDs: ids}
 	out.state.input.Binding.SchemaID = out.state.input.Descriptor().SchemaID
+	bounded, cancel := context.WithTimeout(ctx, s.config.MaximumDuration)
+	defer cancel()
+	if err = s.authorizeMemberRoles(bounded, out.state.input); err != nil {
+		return Command{}, err
+	}
 	return out, nil
+}
+
+// authorizeMemberRoles requires, for a role-set update, the same decisions the
+// individual direct assignment and revocation operations require, because the
+// set can both grant and end custom roles. Static-only commands are unaffected.
+func (s *Service) authorizeMemberRoles(ctx context.Context, x CommandInput) error {
+	if x.MemberRoles.Policy == "" {
+		return nil
+	}
+	for _, op := range []Operation{AssignDynamicRole, RevokeDynamicRole} {
+		if err := s.authorize(ctx, identity.UserID(x.Binding.ActorID), x.Binding.TenantID, x.Organization.ID, x.Organization.Version, op, x.Binding.CorrelationID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
