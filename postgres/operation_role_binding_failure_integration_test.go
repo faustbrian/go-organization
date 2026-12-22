@@ -194,7 +194,15 @@ func TestDirectRoleBindingOperationInitialContention(t *testing.T) {
 			wg.Wait()
 			close(results)
 			var winner organization.StoreResult
+			var inFlight []organization.StoreResult
 			for got := range results {
+				if got.err == nil && got.out.Receipt.Outcome == identity.CommitOutcomeInProgress {
+					// A losing keyed contender may recover the winner's original while
+					// its lease is still live; recovery discloses it as in progress.
+					// It is accepted only for the winner's own original, checked below.
+					inFlight = append(inFlight, got.out)
+					continue
+				}
 				if got.err == nil && got.out.Receipt.Outcome != identity.CommitOutcomeCommitted {
 					t.Fatal("initial binding contender had no original result")
 				}
@@ -210,6 +218,14 @@ func TestDirectRoleBindingOperationInitialContention(t *testing.T) {
 			}
 			if winner.Receipt.Binding.CommandID == "" {
 				t.Fatal("no initial binding contender committed")
+			}
+			for _, live := range inFlight {
+				if live.Receipt.Binding != winner.Receipt.Binding || live.OrganizationID != winner.OrganizationID || live.MemberID != winner.MemberID {
+					t.Fatal("in-progress contender disclosed another original")
+				}
+			}
+			if out, err := s.RecoverOperation(f.ctx, organization.OperationRecoveryRequest{Authentication: r.Authentication, Binding: winner.Receipt.Binding}); err != nil || !reflect.DeepEqual(out, winner) {
+				t.Fatal("contended original did not recover as the committed winner", err)
 			}
 			var epoch, version, effects int
 			if err := f.pool.Raw().QueryRow(f.ctx, `SELECT (SELECT version::integer FROM organization.organizations),(SELECT version::integer FROM organization.role_bindings),(SELECT count(*) FROM organization.command_effects WHERE operation=$1)`, string(op)).Scan(&epoch, &version, &effects); err != nil || epoch != beforeEpoch+1 || version != beforeVersion+1 || effects != 1 {
