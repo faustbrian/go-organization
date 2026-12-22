@@ -85,7 +85,9 @@ func CanonicalMemberRoleIDs(ids []ID) ([]ID, error) {
 // roles and keeps every PrepareUpdateMember check, except that an unchanged
 // static role is admitted. Preparation writes nothing. The native owner must
 // lock the listed active custom roles, end every other direct custom role and
-// bind exactly the set at the member's new epoch in the same command.
+// bind exactly the set in the same command. A set-only update keeps the member
+// epoch and advances only the authorization version; a static-role change
+// starts a new epoch, which ends team, provider and directory grants.
 func (s *Service) PrepareUpdateMemberRoles(ctx context.Context, r MemberRequest, roleIDs []ID) (Command, error) {
 	if s == nil || s.config.DynamicRoles.Version == 0 {
 		return Command{}, ErrInvalidInput

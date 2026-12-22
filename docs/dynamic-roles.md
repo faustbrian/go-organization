@@ -61,14 +61,15 @@ keys and unrelated member/session authority are not revoked by this profile.
 
 `PrepareUpdateMemberRoles` is member.update with an explicit replacement set
 of up to 31 direct custom roles (32 roles with the static role). The native
-owner binds exactly that set at the member's new epoch in the same command, so
-a static-role change can keep chosen custom roles, and an unchanged static role
+owner binds exactly that set at the member's epoch in the same command, so a
+static-role change can keep chosen custom roles, and an unchanged static role
 is admitted because the set is the change. An empty set ends every direct
 custom role. It uses the distinct `organization-membership-roles` command
 schema, so an adapter that does not register it rejects the command.
-A set-only update keeps the member's epoch, so team memberships and provider
-or directory grants bound to it keep granting; a static-role change starts a
-new epoch and ends them, as above. Each set update needs the same
+A set-only update keeps the member's epoch and advances only the authorization
+version, so team memberships and provider or directory grants keep granting; a
+static-role change starts a new epoch and ends team, provider and directory
+grants, as above. Each set update needs the same
 `AssignDynamicRole` and `RevokeDynamicRole` decisions as the individual
 operations, at preparation and again at execution. As with `AssignDynamicRole`,
 an owner or administrator may replace its own custom roles.
