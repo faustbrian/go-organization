@@ -38,7 +38,7 @@ func (r *Repository) ObserveSCIMManagedReconcileDirectoryTeamMembership(ctx cont
 	}
 	spec, feature := command.Feature()
 	_, final := owner.(kernel.FeatureCommitContributor)
-	if err != nil || !feature || !final {
+	if !feature || !final {
 		return DirectoryTeamMembershipObservation{}, identity.ForbiddenError{}
 	}
 	if err := requireSCIMGroupMembershipObservationScope(binding, registration, lifecycle, spec, source); err != nil {
