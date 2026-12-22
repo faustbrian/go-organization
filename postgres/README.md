@@ -238,9 +238,18 @@ Observations are stamped and checked against the system clock by default.
 `credentialauthority.NewRepositoryWithClock(pool, maximumDuration, clock)` and
 `Config.Clock` on the organization repository take the application clock
 instead, so an application whose clock differs from real time accepts its own
-observations. Use the same clock as the Service's `Core.Clock`. The same-Work
-fences still judge every observation by database time, so the clock cannot
-extend an observation's validity.
+observations. Use the same clock as the Service's `Core.Clock`. An
+observation is refused when the clock leads database time by more than five
+seconds, and the same-Work fences judge every observation by database time,
+so a clock that leads and then stops or slows cannot extend its validity.
+
+The repository-free directory membership constructors,
+`NewDirectoryMembershipUpdate`, `NewManagedSCIMMembershipWithdrawal`,
+`NewManagedSCIMMembershipDeactivation`,
+`NewManagedSCIMMembershipReplaceDeactivation` and
+`NewManagedSCIMReconcileMembershipWithdrawal`, preflight the observation with
+the system clock. Their apply-time checks use the repository clock and
+database time.
 
 Install the optional `CredentialAuthorityMigrationSource` at an unused permanent
 version after the existing organization history before selecting credential

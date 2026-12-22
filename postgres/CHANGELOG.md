@@ -7,7 +7,9 @@
   credential-authority observations with it and uses it for every freshness
   check before the database fence; nil keeps the system clock. The
   directory membership constructors, which have no repository, keep the
-  system clock. Database fences still check database time.
+  system clock. Database fences still check database time, and an
+  observation is refused when the clock leads database time by more than
+  five seconds.
 
 - Admit only the distinct selected SCIM Group-add preparation to exact mapped
   source observation in its original Apply/final-check Work. Keep User/dry-run

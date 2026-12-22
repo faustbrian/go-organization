@@ -30,7 +30,8 @@ func NewRepository(pool *database.Pool, maximum time.Duration) (*Repository, err
 // NewRepositoryWithClock is NewRepository with the application clock that
 // timestamps observations and checks their freshness before the database
 // fence. A nil clock selects the system clock. The clock must be safe for
-// concurrent use. The database fence always uses database time.
+// concurrent use. Observations are refused when the clock leads database time
+// by more than five seconds, and the database fence always uses database time.
 func NewRepositoryWithClock(pool *database.Pool, maximum time.Duration, now clock.Clock) (*Repository, error) {
 	if pool == nil || pool.Raw() == nil || maximum <= 0 || maximum > 5*time.Second {
 		return nil, organization.ErrInvalidInput

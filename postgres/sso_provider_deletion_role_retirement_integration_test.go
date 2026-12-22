@@ -315,11 +315,11 @@ func TestSSOProviderDeletionRoleRetirementFencesWritesStartedBeforeAdmission(t *
 
 // The same-Work fence judges the observation by database time, whatever the
 // application clock says. A clock that trails by an hour (expired at database
-// time) or leads by an hour (verified in the database's future) cannot pass,
-// while one that trails by 100ms still commits.
+// time) cannot pass, while one that trails by 100ms still commits. Clocks that
+// lead the database by more than the stamp lead are refused at observation.
 func TestCredentialAuthorityFenceUsesDatabaseTimeNotApplicationClock(t *testing.T) {
 	f, p := roleRetirementFixture(t)
-	for _, offset := range []time.Duration{-time.Hour, time.Hour} {
+	for _, offset := range []time.Duration{-time.Hour} {
 		repository, err := organizationpg.NewRepository(f.pool, organizationpg.Config{MaximumDuration: time.Second, Clock: offsetClock(offset)})
 		if err != nil {
 			t.Fatal(err)

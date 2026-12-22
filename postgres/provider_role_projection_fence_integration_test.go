@@ -472,7 +472,7 @@ func (s *providerRoleProjectionFenceStore) Write(context.Context, [32]byte, uint
 
 // The final freshness check after the projection advance uses the same
 // configured application clock that stamped the observation, so a clock that
-// leads real time still advances.
+// leads real time, within the permitted stamp lead, still advances.
 func TestAdvanceProviderRoleProjectionUsesConfiguredClock(t *testing.T) {
 	f := newOrgFixture(t, organizationpg.DynamicRoleMigrationSource{Version: 305},
 		organizationpg.ProviderRoleGrantMigrationSource{Version: 306},
@@ -489,7 +489,7 @@ func TestAdvanceProviderRoleProjectionUsesConfiguredClock(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := &providerRoleProjectionFenceStore{advance: func(_ context.Context, epoch uint64) (uint64, error) { return epoch, nil }}
-	app := offsetClock(time.Hour)
+	app := offsetClock(2 * time.Second)
 	repo, err := organizationpg.NewRepositoryWithProviderRoleProjection(f.pool, organizationpg.Config{MaximumDuration: time.Second, Clock: app}, organizationpg.ProviderRoleProjectionConfig{
 		TenantID: tenant, OrganizationID: metadataOrganization, Store: store, Envelope: crypto, KeyReference: "projection-fence",
 	})

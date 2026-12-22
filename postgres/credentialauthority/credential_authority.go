@@ -14,6 +14,12 @@ import (
 
 var _ organization.CredentialAuthorityReader = (*Repository)(nil)
 
+// maximumStampLead bounds how far the application clock may run ahead of
+// database time when it stamps an observation. The database fence judges
+// only the stamps, so without this bound a clock that leads and then stops or
+// slows would keep an observation valid for as long as it leads.
+const maximumStampLead = 5 * time.Second
+
 // ObserveCredentialAuthority reads active organization ownership independently
 // of any creator. ActorID selects an actual current member and its scoped policy
 // epoch only when explicitly requested. These uncached storage facts grant no
@@ -27,17 +33,22 @@ func (r *Repository) ObserveCredentialAuthority(ctx context.Context, q organizat
 	defer cancel()
 	o := organization.CredentialAuthorityObservation{TenantID: q.TenantID, OrganizationID: q.OrganizationID, ReadStartedAt: start, ValidUntil: start.Add(20 * time.Second)}
 	var version, credential, member, authorizationVersion, role string
+	var database time.Time
 	var err error
 	if q.ActorID == "" {
-		err = r.pool.Raw().QueryRow(ctx, `SELECT version::text,credential_version::text
-FROM organization.organizations WHERE tenant_id=$1 AND organization_id=$2 AND state='active'`, string(q.TenantID), string(q.OrganizationID)).Scan(&version, &credential)
+		err = r.pool.Raw().QueryRow(ctx, `SELECT version::text,credential_version::text,clock_timestamp()
+FROM organization.organizations WHERE tenant_id=$1 AND organization_id=$2 AND state='active'`, string(q.TenantID), string(q.OrganizationID)).Scan(&version, &credential, &database)
 	} else {
-		err = r.pool.Raw().QueryRow(ctx, `SELECT o.version::text,o.credential_version::text,m.version::text,m.authorization_version::text,m.role
+		err = r.pool.Raw().QueryRow(ctx, `SELECT o.version::text,o.credential_version::text,m.version::text,m.authorization_version::text,m.role,clock_timestamp()
 FROM organization.organizations o JOIN organization.memberships m USING(tenant_id,organization_id)
-WHERE o.tenant_id=$1 AND o.organization_id=$2 AND m.user_id=$3 AND o.state='active' AND m.state='active'`, string(q.TenantID), string(q.OrganizationID), string(q.ActorID)).Scan(&version, &credential, &member, &authorizationVersion, &role)
+WHERE o.tenant_id=$1 AND o.organization_id=$2 AND m.user_id=$3 AND o.state='active' AND m.state='active'`, string(q.TenantID), string(q.OrganizationID), string(q.ActorID)).Scan(&version, &credential, &member, &authorizationVersion, &role, &database)
 	}
 	if err != nil {
 		return organization.CredentialAuthorityObservation{}, storageError(ctx, err)
+	}
+	read := time.Now()
+	if start.Sub(database) > maximumStampLead {
+		return organization.CredentialAuthorityObservation{}, organization.ErrForbidden
 	}
 	if o.Version, err = positive(version); err != nil {
 		return organization.CredentialAuthorityObservation{}, err
@@ -73,6 +84,10 @@ WHERE o.tenant_id=$1 AND o.organization_id=$2 AND m.user_id=$3 AND o.state='acti
 		return organization.CredentialAuthorityObservation{}, err
 	}
 	o.VerifiedAt = r.clock.Now().UTC()
+	// VerifiedAt may trail the database read by the real time spent since.
+	if o.VerifiedAt.Sub(database) > maximumStampLead+time.Since(read) {
+		return organization.CredentialAuthorityObservation{}, organization.ErrForbidden
+	}
 	if err := o.Validate(q, o.VerifiedAt); err != nil {
 		return organization.CredentialAuthorityObservation{}, err
 	}

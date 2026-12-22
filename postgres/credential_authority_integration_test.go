@@ -5,10 +5,12 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	authority "github.com/faustbrian/go-authorization/v3/postgres"
+	"github.com/faustbrian/go-clock"
 	identity "github.com/faustbrian/go-identity"
 	migrations "github.com/faustbrian/go-migrations/v3"
 	migrationpg "github.com/faustbrian/go-migrations/v3/postgres"
@@ -248,5 +250,58 @@ func TestCredentialAuthorityObservationUsesConfiguredClock(t *testing.T) {
 	o, err := defaulted.ObserveCredentialAuthority(f.ctx, q)
 	if err != nil || o.ReadStartedAt.Before(before) || o.VerifiedAt.After(time.Now()) || o.Validate(q, time.Now()) != nil {
 		t.Fatal("nil clock did not select the system clock", err)
+	}
+}
+
+type frozenClock time.Time
+
+func (c frozenClock) Now() time.Time { return time.Time(c) }
+
+// stepClock returns its first time once, then jumps to its second.
+type stepClock struct {
+	first, then time.Time
+	calls       atomic.Int64
+}
+
+func (c *stepClock) Now() time.Time {
+	if c.calls.Add(1) == 1 {
+		return c.first
+	}
+	return c.then
+}
+
+// The database fence judges only the stamps the application clock wrote, so
+// the observation refuses a clock that leads database time by more than the
+// permitted stamp lead. Otherwise a clock that leads and then stops would keep
+// an observation valid for as long as it leads.
+func TestCredentialAuthorityObservationRefusesClockLeadingDatabase(t *testing.T) {
+	f := newOrgFixture(t)
+	const tenant = "org-test-basic"
+	f.create(t, tenant)
+	installCredentialAuthority(t, f)
+	q := organization.CredentialAuthorityQuery{TenantID: tenant, OrganizationID: metadataOrganization}
+	observe := func(c clock.Clock) (organization.CredentialAuthorityObservation, error) {
+		t.Helper()
+		repository, err := organizationpg.NewRepository(f.pool, organizationpg.Config{MaximumDuration: time.Second, Clock: c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return repository.ObserveCredentialAuthority(f.ctx, q)
+	}
+	now := time.Now()
+	for name, c := range map[string]clock.Clock{
+		"frozen one hour ahead":     frozenClock(now.Add(time.Hour)),
+		"running one hour ahead":    offsetClock(time.Hour),
+		"verified one hour ahead":   &stepClock{first: now, then: now.Add(time.Hour)},
+		"running six seconds ahead": offsetClock(6 * time.Second),
+	} {
+		if o, err := observe(c); !errors.Is(err, organization.ErrForbidden) || o != (organization.CredentialAuthorityObservation{}) {
+			t.Fatal("leading clock observation accepted:", name, err)
+		}
+	}
+	app := offsetClock(100 * time.Millisecond)
+	o, err := observe(app)
+	if err != nil || o.Validate(q, app.Now()) != nil {
+		t.Fatal("clock 100ms ahead of the database was refused", err)
 	}
 }
