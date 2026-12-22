@@ -25,8 +25,11 @@ import (
 // stamps credential-authority observations and checks their freshness; nil
 // selects the system clock. Set it to the same clock as the Service's
 // Core.Clock so both sides judge one observation by one clock. It must be safe
-// for concurrent use. Database fences still check database time. There are no
-// caches or background jobs.
+// for concurrent use. Database fences still check database time. The
+// repository-free directory membership constructors (NewDirectoryMembershipUpdate,
+// NewManagedSCIMMembership* and NewManagedSCIMReconcileMembershipWithdrawal)
+// preflight with the system clock; their apply-time checks use this clock and
+// database time. There are no caches or background jobs.
 type Config struct {
 	MaximumDuration time.Duration
 	Clock           clock.Clock

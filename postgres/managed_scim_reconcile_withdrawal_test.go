@@ -205,3 +205,16 @@ func TestManagedSCIMReconcileWithdrawalRejectsForeignChildAndProjectionLifecycle
 		})
 	}
 }
+
+// A trailing application clock stamps both observations slightly in the past;
+// the system-clock preflight still accepts them.
+func TestManagedSCIMReconcileWithdrawalAcceptsTrailingApplicationClock(t *testing.T) {
+	input, custody := reconcileWithdrawalInput(t)
+	lag := -100 * time.Millisecond
+	for _, o := range []*organization.CredentialAuthorityObservation{&input.Organization, &custody.Administrator} {
+		o.ReadStartedAt, o.VerifiedAt, o.ValidUntil = o.ReadStartedAt.Add(lag), o.VerifiedAt.Add(lag), o.ValidUntil.Add(lag)
+	}
+	if _, err := NewManagedSCIMReconcileMembershipWithdrawal(input, custody); err != nil {
+		t.Fatal("reconcile withdrawal refused trailing observation", err)
+	}
+}
