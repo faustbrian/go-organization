@@ -85,6 +85,7 @@ func (r *Repository) PrepareOAuth2ProviderRoleSnapshotUpdate(ctx context.Context
 	if err != nil {
 		return OAuth2ProviderRoleSnapshotUpdate{}, storageError(ctx, err)
 	}
+	defer rows.Close()
 	previous, oldGeneration, exists, err := scanOAuth2ProviderRoleSnapshot(rows, nil, input.Scope)
 	if err != nil {
 		return OAuth2ProviderRoleSnapshotUpdate{}, storageError(ctx, err)
