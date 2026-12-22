@@ -379,7 +379,11 @@ change starts a new epoch and binds the set there, which ends team, provider and
 directory grants as for any static transition. The last owner may change its own
 custom roles while remaining owner. An empty set ends every direct custom role.
 The set is part of the
-original key's intent: a retry with another set conflicts. Unknown roles and
+original key's intent: a retry with another set conflicts. With
+`ReplaceTeams`, the same command also places the member in exactly the listed
+existing teams (up to 32) at its epoch, ends its other team memberships, checks
+each added team's member limit and advances every changed team's version; it
+then also needs the AddTeamMember and RemoveTeamMember decisions. Unknown roles and
 stale versions conflict without effects. No migration is added.
 
 ## Original-key direct role assignment and exact-binding revocation

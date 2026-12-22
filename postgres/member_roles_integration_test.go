@@ -316,3 +316,106 @@ func TestMemberRolesSetOnlyKeepsTeamAndProviderGrants(t *testing.T) {
 		t.Fatal("static change kept epoch-bound team or provider grants", read, write)
 	}
 }
+
+func memberTeamsCreate(t *testing.T, f *orgFixture, owner organization.Authentication, team organization.ID, epoch uint64) {
+	t.Helper()
+	p, err := f.service.PrepareCreateTeam(f.ctx, organization.CreateTeamRequest{Authentication: owner, CommandID: commandID(t), OrganizationID: metadataOrganization, OrganizationVersion: epoch, TeamID: team, Name: "Team " + string(team), CorrelationID: "member-teams"}, "127.0.0.1")
+	commitRole(t, f, p, err)
+}
+
+// memberTeams returns the member's active team IDs at its current epoch.
+func memberTeams(t *testing.T, f *orgFixture) []string {
+	t.Helper()
+	rows, err := f.pool.Raw().Query(f.ctx, `SELECT tm.team_id FROM organization.team_memberships tm JOIN organization.memberships m USING(tenant_id,organization_id,user_id)
+ WHERE tm.organization_id=$1 AND tm.user_id='member' AND tm.state='active' AND tm.organization_member_version=m.version ORDER BY tm.team_id`, string(metadataOrganization))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var team string
+		if err := rows.Scan(&team); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, team)
+	}
+	return out
+}
+
+func TestMemberRolesReplaceTeamSetAtMemberEpoch(t *testing.T) {
+	f, s, reader := memberRolesFixture(t, true)
+	owner := reader.Authentication
+	memberTeamsCreate(t, f, owner, "engineering", 5)
+	memberTeamsCreate(t, f, owner, "support", 6)
+	p, err := f.service.PrepareAddTeamMember(f.ctx, organization.TeamMemberRequest{Authentication: owner, CommandID: commandID(t), OrganizationID: metadataOrganization, OrganizationVersion: 7, TeamID: "engineering", TeamVersion: 1, UserID: "member", OrganizationMemberVersion: 1, CorrelationID: "member-teams"}, "127.0.0.1")
+	commitRole(t, f, p, err)
+	v := teamRoleSnapshot(t, f, organization.DynamicRoleReadRequest{Authentication: owner, OrganizationID: metadataOrganization, RoleID: "writer", TargetTeamID: "support", CorrelationID: "member-teams"})
+	if _, err := s.AssignTeamDynamicRole(f.ctx, organization.AssignTeamDynamicRoleOperationRequest{Authentication: owner, IdempotencyKey: memberRolesKey(t, "support-writer"), OrganizationID: metadataOrganization, RoleID: "writer", TeamID: "support", OrganizationVersion: v.Organization.Version, RoleVersion: v.DynamicRole.Version, TeamVersion: v.Team.Version, BindingVersion: v.TeamRoleBinding.Version, CorrelationID: "member-teams"}, "127.0.0.1"); err != nil {
+		t.Fatal("team role assignment", err)
+	}
+	if got := memberTeams(t, f); !reflect.DeepEqual(got, []string{"engineering"}) {
+		t.Fatal("fixture teams", got)
+	}
+	if _, write := memberRolesDecisions(t, f, s, 9); write != authorization.Deny {
+		t.Fatal("fixture write via engineering", write)
+	}
+	// Set-only: move the member from engineering to support.
+	r := memberRolesRequest(t, reader, "move-to-support", "member", organization.RoleMember, 9, 1, "reader")
+	r.ReplaceTeams, r.TeamIDs = true, []organization.ID{"support"}
+	moved, err := s.UpdateMemberRoles(f.ctx, r, "127.0.0.1")
+	if err != nil || moved.Receipt.Feature.AfterVersion != 10 {
+		t.Fatal("team set replacement", err)
+	}
+	if got := memberTeams(t, f); !reflect.DeepEqual(got, []string{"support"}) {
+		t.Fatal("member is not in exactly the team set", got)
+	}
+	if read, write := memberRolesDecisions(t, f, s, 10); read != authorization.Allow || write != authorization.Allow {
+		t.Fatal("team-derived role after replacement", read, write)
+	}
+	var engineering, support int64
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT (SELECT version::text::numeric::bigint FROM organization.teams WHERE team_id='engineering'),(SELECT version::text::numeric::bigint FROM organization.teams WHERE team_id='support')`).Scan(&engineering, &support); err != nil || engineering != 3 || support < 2 {
+		t.Fatal("changed teams did not advance their versions", engineering, support, err)
+	}
+	if out, err := s.UpdateMemberRoles(f.ctx, r, "127.0.0.1"); err != nil || !reflect.DeepEqual(out, moved) {
+		t.Fatal("original key retry changed the outcome", err)
+	}
+	other := r
+	other.TeamIDs = []organization.ID{"engineering"}
+	if _, err := s.UpdateMemberRoles(f.ctx, other, "127.0.0.1"); !errors.Is(err, organization.ErrConflict) {
+		t.Fatal("same key with another team set executed", err)
+	}
+	if out, err := s.RecoverOperation(f.ctx, organization.OperationRecoveryRequest{Authentication: r.Authentication, Binding: moved.Receipt.Binding}); err != nil || !reflect.DeepEqual(out, moved) {
+		t.Fatal("original recovery differs", err)
+	}
+	ghost := memberRolesRequest(t, reader, "ghost-team", "member", organization.RoleMember, 10, 1, "reader")
+	ghost.ReplaceTeams, ghost.TeamIDs = true, []organization.ID{"ghost"}
+	if out, err := s.UpdateMemberRoles(f.ctx, ghost, "127.0.0.1"); !errors.Is(err, organization.ErrConflict) || out.Receipt.Outcome == identity.CommitOutcomeCommitted {
+		t.Fatal("unknown team admitted", err)
+	}
+	for _, denied := range []organization.Operation{organization.AddTeamMember, organization.RemoveTeamMember} {
+		facade := leaveOperationPolicyFacade(t, f, memberRolesGrantPolicy{deny: denied}, nil)
+		d := memberRolesRequest(t, reader, "team-denied-"+string(denied), "member", organization.RoleMember, 10, 1, "reader")
+		d.ReplaceTeams, d.TeamIDs = true, []organization.ID{"engineering"}
+		if out, err := facade.UpdateMemberRoles(f.ctx, d, "127.0.0.1"); !errors.Is(err, organization.ErrForbidden) || out.Receipt.Outcome == identity.CommitOutcomeCommitted {
+			t.Fatal("team set bypassed the individual team decision", denied, err)
+		}
+	}
+	// A static-role change places the member in the listed teams at its new epoch.
+	promote := memberRolesRequest(t, reader, "promote-engineering", "member", organization.RoleAdministrator, 10, 1)
+	promote.ReplaceTeams, promote.TeamIDs = true, []organization.ID{"engineering"}
+	if out, err := s.UpdateMemberRoles(f.ctx, promote, "127.0.0.1"); err != nil || out.Receipt.Feature.AfterVersion != 11 {
+		t.Fatal("static change with team set", err)
+	}
+	if got := memberTeams(t, f); !reflect.DeepEqual(got, []string{"engineering"}) {
+		t.Fatal("static change team set", got)
+	}
+	clear := memberRolesRequest(t, reader, "clear-teams", "member", organization.RoleAdministrator, 11, 2)
+	clear.ReplaceTeams = true
+	if out, err := s.UpdateMemberRoles(f.ctx, clear, "127.0.0.1"); err != nil || out.Receipt.Feature.AfterVersion != 12 {
+		t.Fatal("empty team set", err)
+	}
+	if got := memberTeams(t, f); len(got) != 0 {
+		t.Fatal("empty team set kept a membership", got)
+	}
+}

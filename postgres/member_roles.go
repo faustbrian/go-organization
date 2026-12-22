@@ -37,7 +37,20 @@ func (p *Contributor) memberRolesFields(x organization.CommandInput) ([]identity
 	if err != nil {
 		return nil, organization.ErrInvalidInput
 	}
-	return []identity.FeatureField{text("member-role-policy", x.MemberRoles.Policy), text("member-role-set", string(wire))}, nil
+	fields := []identity.FeatureField{text("member-role-policy", x.MemberRoles.Policy), text("member-role-set", string(wire))}
+	if x.MemberRoles.Teams {
+		teams, err := organization.CanonicalMemberTeamIDs(x.MemberRoles.TeamIDs)
+		if err != nil || p.config.Teams.MaximumTeams == 0 || !slices.Equal(teams, x.MemberRoles.TeamIDs) {
+			return nil, organization.ErrInvalidInput
+		}
+		if wire, err = json.Marshal(teams); err != nil {
+			return nil, organization.ErrInvalidInput
+		}
+		fields = append(fields, text("member-team-set", string(wire)))
+	} else if x.MemberRoles.TeamIDs != nil {
+		return nil, organization.ErrInvalidInput
+	}
+	return fields, nil
 }
 
 // decodeMemberRoles accepts only the canonical encoding memberRolesFields
@@ -61,7 +74,96 @@ func (p *Contributor) decodeMemberRoles(values map[string]identity.FeatureValue)
 	if wire, err := json.Marshal(canonical); err != nil || string(wire) != set.Text {
 		return bad()
 	}
-	return organization.MemberRolesInput{Policy: policy.Text, RoleIDs: canonical}, nil
+	out := organization.MemberRolesInput{Policy: policy.Text, RoleIDs: canonical}
+	// Presence of the team set is its discriminator; a malformed one never
+	// falls back to a role-only update.
+	if teams, has := values["organization.member-team-set"]; has {
+		var ids []organization.ID
+		if p.config.Teams.MaximumTeams == 0 || teams.Kind != identity.FeatureText || json.Unmarshal([]byte(teams.Text), &ids) != nil || ids == nil {
+			return bad()
+		}
+		canonical, err := organization.CanonicalMemberTeamIDs(ids)
+		if err != nil || !slices.Equal(canonical, ids) {
+			return bad()
+		}
+		if wire, err := json.Marshal(canonical); err != nil || string(wire) != teams.Text {
+			return bad()
+		}
+		out.Teams, out.TeamIDs = true, canonical
+	}
+	return out, nil
+}
+
+// writeMemberTeams runs after writeMemberRoles in the same Work. Every listed
+// team must exist in this organization and is locked. Active memberships of
+// the member at its epoch outside the set end; listed teams the member is not
+// in at its epoch gain it, within each team's member limit. Every changed
+// team's version advances, as for the individual team operations.
+func (p *Contributor) writeMemberTeams(ctx context.Context, w kernel.Work, c nativeCommand) error {
+	b := c.spec.Binding
+	epoch := c.target.Version
+	if c.role != c.target.Role {
+		epoch++
+	}
+	wire, err := json.Marshal(c.memberRoles.TeamIDs)
+	if err != nil {
+		return organization.ErrInvalidInput
+	}
+	set, member := string(wire), strconv.FormatUint(epoch, 10)
+	if len(c.memberRoles.TeamIDs) != 0 {
+		var existing int64
+		rows, e := w.Query(ctx, `SELECT count(*) FROM (SELECT team_id FROM organization.teams
+ WHERE tenant_id=$1 AND organization_id=$2 AND team_id IN (SELECT jsonb_array_elements_text($3::jsonb)) FOR UPDATE) locked`, string(b.TenantID), string(c.org.ID), set)
+		if e = one(rows, e, &existing); e != nil {
+			return e
+		}
+		if existing != int64(len(c.memberRoles.TeamIDs)) {
+			return identity.ConflictError{}
+		}
+	}
+	if _, e := w.Exec(ctx, `WITH removed AS (
+ UPDATE organization.team_memberships SET state='removed',version=version+1
+ WHERE tenant_id=$1 AND organization_id=$2 AND user_id=$3 AND state='active' AND organization_member_version=$4::numeric
+ AND version<18446744073709551615 AND team_id NOT IN (SELECT jsonb_array_elements_text($5::jsonb)) RETURNING team_id)
+UPDATE organization.teams t SET version=t.version+1 FROM removed r
+ WHERE t.tenant_id=$1 AND t.organization_id=$2 AND t.team_id=r.team_id AND t.version<18446744073709551615`, string(b.TenantID), string(c.org.ID), string(b.UserID), member, set); e != nil {
+		return e
+	}
+	if len(c.memberRoles.TeamIDs) != 0 {
+		var full bool
+		rows, e := w.Query(ctx, `SELECT EXISTS(SELECT 1 FROM jsonb_array_elements_text($4::jsonb) s(team_id)
+ WHERE NOT EXISTS(SELECT 1 FROM organization.team_memberships tm WHERE tm.tenant_id=$1 AND tm.organization_id=$2 AND tm.team_id=s.team_id AND tm.user_id=$3 AND tm.state='active' AND tm.organization_member_version=$5::numeric)
+ AND (SELECT count(*) FROM organization.team_memberships tm JOIN organization.memberships m USING(tenant_id,organization_id,user_id)
+  WHERE tm.tenant_id=$1 AND tm.organization_id=$2 AND tm.team_id=s.team_id AND tm.state='active' AND m.state='active' AND tm.organization_member_version=m.version)>=$6::numeric)`,
+			string(b.TenantID), string(c.org.ID), string(b.UserID), set, member, strconv.FormatUint(p.config.Teams.MaximumMembers, 10))
+		if e = one(rows, e, &full); e != nil {
+			return e
+		}
+		if full {
+			return identity.ForbiddenError{}
+		}
+		if _, e = w.Exec(ctx, `WITH added AS (
+ INSERT INTO organization.team_memberships(tenant_id,organization_id,team_id,user_id,state,version,organization_member_version)
+ SELECT $1,$2,s.team_id,$3,'active',1,$4::numeric FROM jsonb_array_elements_text($5::jsonb) s(team_id)
+ WHERE NOT EXISTS(SELECT 1 FROM organization.team_memberships tm WHERE tm.tenant_id=$1 AND tm.organization_id=$2 AND tm.team_id=s.team_id AND tm.user_id=$3 AND tm.state='active' AND tm.organization_member_version=$4::numeric)
+ ON CONFLICT(tenant_id,organization_id,team_id,user_id) DO UPDATE SET state='active',version=organization.team_memberships.version+1,organization_member_version=EXCLUDED.organization_member_version
+ WHERE organization.team_memberships.version<18446744073709551615 RETURNING team_id)
+UPDATE organization.teams t SET version=t.version+1 FROM added a
+ WHERE t.tenant_id=$1 AND t.organization_id=$2 AND t.team_id=a.team_id AND t.version<18446744073709551615`, string(b.TenantID), string(c.org.ID), string(b.UserID), member, set); e != nil {
+			return e
+		}
+	}
+	// Fail closed: the member is in exactly the listed teams at its epoch.
+	var exact bool
+	rows, e := w.Query(ctx, `SELECT NOT EXISTS(SELECT 1 FROM organization.team_memberships WHERE tenant_id=$1 AND organization_id=$2 AND user_id=$3 AND state='active' AND organization_member_version=$4::numeric AND team_id NOT IN (SELECT jsonb_array_elements_text($5::jsonb)))
+ AND (SELECT count(*) FROM organization.team_memberships WHERE tenant_id=$1 AND organization_id=$2 AND user_id=$3 AND state='active' AND organization_member_version=$4::numeric AND team_id IN (SELECT jsonb_array_elements_text($5::jsonb)))=jsonb_array_length($5::jsonb)`, string(b.TenantID), string(c.org.ID), string(b.UserID), member, set)
+	if e = one(rows, e, &exact); e != nil {
+		return e
+	}
+	if !exact {
+		return identity.ConflictError{}
+	}
+	return nil
 }
 
 // writeMemberRoles runs after the membership row was updated in the same Work.
@@ -147,8 +249,23 @@ func (s *OperationService) UpdateMemberRoles(ctx context.Context, r organization
 		return organization.StoreResult{}, organization.ErrInvalidInput
 	}
 	fields := []identity.FeatureField{text("id", string(r.OrganizationID)), text("target", string(r.UserID)), text("role", string(r.Role)), number("version", r.OrganizationVersion), number("member-version", r.MemberVersion), text("member-role-set", string(wire))}
+	var teams []organization.ID
+	if r.ReplaceTeams {
+		if teams, err = organization.CanonicalMemberTeamIDs(r.TeamIDs); err != nil {
+			return organization.StoreResult{}, err
+		}
+		teamWire, err := json.Marshal(teams)
+		if err != nil {
+			return organization.StoreResult{}, organization.ErrInvalidInput
+		}
+		fields = append(fields, text("member-team-set", string(teamWire)))
+	}
 	p := &operationInvocation{state: state, op: organization.UpdateMember, memberRoles: true, prepare: func(ctx context.Context, service *Service, id identity.CommandID) (organization.Command, error) {
-		return service.core.PrepareUpdateMemberRoles(ctx, organization.MemberRequest{Authentication: r.Authentication, CommandID: id, OrganizationID: r.OrganizationID, UserID: r.UserID, Role: r.Role, OrganizationVersion: r.OrganizationVersion, MemberVersion: r.MemberVersion, CorrelationID: r.CorrelationID}, ids)
+		member := organization.MemberRequest{Authentication: r.Authentication, CommandID: id, OrganizationID: r.OrganizationID, UserID: r.UserID, Role: r.Role, OrganizationVersion: r.OrganizationVersion, MemberVersion: r.MemberVersion, CorrelationID: r.CorrelationID}
+		if r.ReplaceTeams {
+			return service.core.PrepareUpdateMemberRolesAndTeams(ctx, member, ids, teams)
+		}
+		return service.core.PrepareUpdateMemberRoles(ctx, member, ids)
 	}}
 	return state.keyedForPrincipal(ctx, r.Authentication.TenantID, r.IdempotencyKey, fields, network, p,
 		func(ctx context.Context) (identity.UserID, error) { return state.actor(ctx, r.Authentication) },

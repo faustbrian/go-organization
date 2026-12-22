@@ -463,6 +463,9 @@ func (p *Contributor) decode(command identity.Command) (nativeCommand, error) {
 			return bad()
 		}
 		want += 2
+		if selectedMemberRoles.Teams {
+			want++
+		}
 	}
 	if isLifecycleMutation(op) {
 		want += 3

@@ -381,7 +381,10 @@ func (p *Contributor) mutateMember(ctx context.Context, w kernel.Work, c nativeC
 		return identity.ConflictError{}
 	}
 	if c.memberRoles.Policy != "" {
-		return p.writeMemberRoles(ctx, w, c)
+		if e = p.writeMemberRoles(ctx, w, c); e != nil || !c.memberRoles.Teams {
+			return e
+		}
+		return p.writeMemberTeams(ctx, w, c)
 	}
 	return nil
 }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Accept `MemberRolesUpdateOperationRequest.ReplaceTeams` in
+  `OperationService.UpdateMemberRoles`: the member ends up in exactly the
+  listed existing teams at its epoch, in the same original command.
+
 - Add `ContributorConfig.MemberRoles`, `OperationService.UpdateMemberRoles` and
   `Service.PrepareUpdateMemberRoles`: member.update that replaces the member's
   direct custom roles with an explicit set in the same original command. A
