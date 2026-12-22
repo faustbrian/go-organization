@@ -121,10 +121,13 @@ func (p *Contributor) writeMemberTeams(ctx context.Context, w kernel.Work, c nat
 			return identity.ConflictError{}
 		}
 	}
+	// Retained rows of deleted teams are never rewritten: only memberships of
+	// teams that still exist are ended.
 	if _, e := w.Exec(ctx, `WITH removed AS (
  UPDATE organization.team_memberships SET state='removed',version=version+1
  WHERE tenant_id=$1 AND organization_id=$2 AND user_id=$3 AND state='active' AND organization_member_version=$4::numeric
- AND version<18446744073709551615 AND team_id NOT IN (SELECT jsonb_array_elements_text($5::jsonb)) RETURNING team_id)
+ AND version<18446744073709551615 AND team_id NOT IN (SELECT jsonb_array_elements_text($5::jsonb))
+ AND team_id IN (SELECT team_id FROM organization.teams WHERE tenant_id=$1 AND organization_id=$2) RETURNING team_id)
 UPDATE organization.teams t SET version=t.version+1 FROM removed r
  WHERE t.tenant_id=$1 AND t.organization_id=$2 AND t.team_id=r.team_id AND t.version<18446744073709551615`, string(b.TenantID), string(c.org.ID), string(b.UserID), member, set); e != nil {
 		return e
@@ -153,9 +156,11 @@ UPDATE organization.teams t SET version=t.version+1 FROM added a
 			return e
 		}
 	}
-	// Fail closed: the member is in exactly the listed teams at its epoch.
+	// Fail closed: among existing teams, the member is in exactly the listed
+	// teams at its epoch.
 	var exact bool
-	rows, e := w.Query(ctx, `SELECT NOT EXISTS(SELECT 1 FROM organization.team_memberships WHERE tenant_id=$1 AND organization_id=$2 AND user_id=$3 AND state='active' AND organization_member_version=$4::numeric AND team_id NOT IN (SELECT jsonb_array_elements_text($5::jsonb)))
+	rows, e := w.Query(ctx, `SELECT NOT EXISTS(SELECT 1 FROM organization.team_memberships WHERE tenant_id=$1 AND organization_id=$2 AND user_id=$3 AND state='active' AND organization_member_version=$4::numeric AND team_id NOT IN (SELECT jsonb_array_elements_text($5::jsonb))
+ AND team_id IN (SELECT team_id FROM organization.teams WHERE tenant_id=$1 AND organization_id=$2))
  AND (SELECT count(*) FROM organization.team_memberships WHERE tenant_id=$1 AND organization_id=$2 AND user_id=$3 AND state='active' AND organization_member_version=$4::numeric AND team_id IN (SELECT jsonb_array_elements_text($5::jsonb)))=jsonb_array_length($5::jsonb)`, string(b.TenantID), string(c.org.ID), string(b.UserID), member, set)
 	if e = one(rows, e, &exact); e != nil {
 		return e

@@ -374,7 +374,7 @@ func TestMemberRolesReplaceTeamSetAtMemberEpoch(t *testing.T) {
 		t.Fatal("team-derived role after replacement", read, write)
 	}
 	var engineering, support int64
-	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT (SELECT version::text::numeric::bigint FROM organization.teams WHERE team_id='engineering'),(SELECT version::text::numeric::bigint FROM organization.teams WHERE team_id='support')`).Scan(&engineering, &support); err != nil || engineering != 3 || support < 2 {
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT (SELECT version::text::numeric::bigint FROM organization.teams WHERE team_id='engineering'),(SELECT version::text::numeric::bigint FROM organization.teams WHERE team_id='support')`).Scan(&engineering, &support); err != nil || engineering != 3 || support != 3 {
 		t.Fatal("changed teams did not advance their versions", engineering, support, err)
 	}
 	if out, err := s.UpdateMemberRoles(f.ctx, r, "127.0.0.1"); err != nil || !reflect.DeepEqual(out, moved) {
@@ -417,5 +417,70 @@ func TestMemberRolesReplaceTeamSetAtMemberEpoch(t *testing.T) {
 	}
 	if got := memberTeams(t, f); len(got) != 0 {
 		t.Fatal("empty team set kept a membership", got)
+	}
+}
+
+func TestMemberRolesTeamSetLimitsDeletedAndForeignTeams(t *testing.T) {
+	f, s, reader := memberRolesFixture(t, true)
+	owner := reader.Authentication
+	memberTeamsCreate(t, f, owner, "engineering", 5)
+	memberTeamsCreate(t, f, owner, "support", 6)
+	for _, add := range []struct {
+		team, user string
+		epoch      uint64
+	}{{"engineering", "member", 7}, {"support", "owner", 8}} {
+		p, err := f.service.PrepareAddTeamMember(f.ctx, organization.TeamMemberRequest{Authentication: owner, CommandID: commandID(t), OrganizationID: metadataOrganization, OrganizationVersion: add.epoch, TeamID: organization.ID(add.team), TeamVersion: 1, UserID: identity.UserID(add.user), OrganizationMemberVersion: 1, CorrelationID: "member-teams-limits"}, "127.0.0.1")
+		commitRole(t, f, p, err)
+	}
+	teamVersion := func(team string) int64 {
+		t.Helper()
+		var v int64
+		if err := f.pool.Raw().QueryRow(f.ctx, `SELECT version::text::numeric::bigint FROM organization.teams WHERE team_id=$1`, team).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	// The fixture admits one member per team: support is full.
+	full := memberRolesRequest(t, reader, "full-support", "member", organization.RoleMember, 9, 1, "reader")
+	full.ReplaceTeams, full.TeamIDs = true, []organization.ID{"support"}
+	before := teamVersion("support")
+	if out, err := s.UpdateMemberRoles(f.ctx, full, "127.0.0.1"); !errors.Is(err, organization.ErrForbidden) || out.Receipt.Outcome == identity.CommitOutcomeCommitted {
+		t.Fatal("full team admitted the member", err)
+	}
+	var supportRows int64
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*) FROM organization.team_memberships WHERE team_id='support' AND user_id='member'`).Scan(&supportRows); err != nil || supportRows != 0 || teamVersion("support") != before {
+		t.Fatal("full team changed", supportRows, err)
+	}
+	if version, _ := memberRolesVersions(t, f, "member"); version != 9 {
+		t.Fatal("full team advanced the organization", version)
+	}
+	// Delete engineering; its retained membership row must not be rewritten.
+	p, err := f.service.PrepareDeleteTeam(f.ctx, organization.DeleteTeamRequest{Authentication: owner, CommandID: commandID(t), OrganizationID: metadataOrganization, TeamID: "engineering", OrganizationVersion: 9, TeamVersion: 2, CorrelationID: "member-teams-delete"}, "127.0.0.1")
+	commitRole(t, f, p, err)
+	other, err := f.service.PrepareCreate(f.ctx, organization.CreateRequest{Authentication: owner, CommandID: commandID(t), ID: "01ARZ3NDEKTSV4RRFFQ69G5FAW", Slug: "other", Name: "Other", CorrelationID: "member-teams-other"}, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := f.service.Execute(f.ctx, other); err != nil || r.Receipt.Outcome != identity.CommitOutcomeCommitted {
+		t.Fatal("second organization", err)
+	}
+	p, err = f.service.PrepareCreateTeam(f.ctx, organization.CreateTeamRequest{Authentication: owner, CommandID: commandID(t), OrganizationID: "01ARZ3NDEKTSV4RRFFQ69G5FAW", OrganizationVersion: 1, TeamID: "foreign-team", Name: "Foreign", CorrelationID: "member-teams-other"}, "127.0.0.1")
+	commitRole(t, f, p, err)
+	for _, tc := range []struct{ name, team string }{{"deleted-team", "engineering"}, {"foreign-organization-team", "foreign-team"}} {
+		r := memberRolesRequest(t, reader, "invalid-"+tc.name, "member", organization.RoleMember, 10, 1, "reader")
+		r.ReplaceTeams, r.TeamIDs = true, []organization.ID{organization.ID(tc.team)}
+		if out, err := s.UpdateMemberRoles(f.ctx, r, "127.0.0.1"); !errors.Is(err, organization.ErrConflict) || out.Receipt.Outcome == identity.CommitOutcomeCommitted {
+			t.Fatal("team outside the organization's existing teams admitted", tc.name, err)
+		}
+	}
+	clear := memberRolesRequest(t, reader, "clear-after-delete", "member", organization.RoleMember, 10, 1, "reader")
+	clear.ReplaceTeams = true
+	if out, err := s.UpdateMemberRoles(f.ctx, clear, "127.0.0.1"); err != nil || out.Receipt.Feature.AfterVersion != 11 {
+		t.Fatal("team set clear beside a deleted team", err)
+	}
+	var state string
+	var version int64
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT state,version::text::numeric::bigint FROM organization.team_memberships WHERE team_id='engineering' AND user_id='member'`).Scan(&state, &version); err != nil || state != "active" || version != 1 {
+		t.Fatal("deleted team's retained membership was rewritten", state, version, err)
 	}
 }
