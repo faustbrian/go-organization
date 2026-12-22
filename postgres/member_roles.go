@@ -64,13 +64,18 @@ func (p *Contributor) decodeMemberRoles(values map[string]identity.FeatureValue)
 	return organization.MemberRolesInput{Policy: policy.Text, RoleIDs: canonical}, nil
 }
 
-// writeMemberRoles runs after the member's static role and version advanced in
-// the same Work. Every listed role must be an active custom role of this
-// organization, locked against concurrent deletion. Every other active direct
-// binding of the member ends, and exactly the listed roles are bound at the
-// member's new epoch. Team-derived and provider-owned grants are unchanged.
+// writeMemberRoles runs after the membership row was updated in the same Work.
+// Every listed role must be an active custom role of this organization, locked
+// against concurrent deletion. Every other active direct binding of the member
+// ends, and exactly the listed roles are bound at the member's epoch: the new
+// one after a static-role change, otherwise the unchanged current one, so team
+// and provider grants bound to that epoch keep granting.
 func (p *Contributor) writeMemberRoles(ctx context.Context, w kernel.Work, c nativeCommand) error {
 	b := c.spec.Binding
+	epoch := c.target.Version
+	if c.role != c.target.Role {
+		epoch++
+	}
 	wire, err := json.Marshal(c.memberRoles.RoleIDs)
 	if err != nil {
 		return organization.ErrInvalidInput
@@ -98,7 +103,7 @@ func (p *Contributor) writeMemberRoles(ctx context.Context, w kernel.Work, c nat
 	n, e := w.Exec(ctx, `INSERT INTO organization.role_bindings(tenant_id,organization_id,role_id,user_id,version,organization_member_version,state)
  SELECT $1,$2,r,$3,1,$4::numeric,'active' FROM jsonb_array_elements_text($5::jsonb) r
  ON CONFLICT(tenant_id,organization_id,role_id,user_id) DO UPDATE SET version=organization.role_bindings.version+1,organization_member_version=EXCLUDED.organization_member_version,state='active'
- WHERE organization.role_bindings.version<18446744073709551615`, string(b.TenantID), string(c.org.ID), string(b.UserID), strconv.FormatUint(c.target.Version+1, 10), set)
+ WHERE organization.role_bindings.version<18446744073709551615`, string(b.TenantID), string(c.org.ID), string(b.UserID), strconv.FormatUint(epoch, 10), set)
 	if e != nil {
 		return e
 	}

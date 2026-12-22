@@ -365,7 +365,15 @@ func (p *Contributor) mutateMember(ctx context.Context, w kernel.Work, c nativeC
 	if c.operation != organization.UpdateMember {
 		return persistRemovedMember(ctx, w, b.TenantID, c.org.ID, b.UserID, target.Version, next.Version)
 	}
-	n, e := w.Exec(ctx, `UPDATE organization.memberships SET role=$4,version=version+1,authorization_version=$5::numeric WHERE tenant_id=$1 AND organization_id=$2 AND user_id=$3 AND version=$6::numeric AND state='active'`, string(b.TenantID), string(c.org.ID), string(b.UserID), string(c.role), strconv.FormatUint(next.Version, 10), strconv.FormatUint(target.Version, 10))
+	// A set-only update keeps the membership epoch, so team memberships and
+	// provider or directory grants bound to it keep granting; only the scoped
+	// authorization version advances, as for a single direct assignment. A
+	// static-role change starts a new epoch, which ends those as documented.
+	advance := "version+1"
+	if c.memberRoles.Policy != "" && c.role == target.Role {
+		advance = "version"
+	}
+	n, e := w.Exec(ctx, `UPDATE organization.memberships SET role=$4,version=`+advance+`,authorization_version=$5::numeric WHERE tenant_id=$1 AND organization_id=$2 AND user_id=$3 AND version=$6::numeric AND state='active'`, string(b.TenantID), string(c.org.ID), string(b.UserID), string(c.role), strconv.FormatUint(next.Version, 10), strconv.FormatUint(target.Version, 10))
 	if e != nil {
 		return e
 	}

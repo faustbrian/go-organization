@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
@@ -82,7 +83,7 @@ func memberRolesVersions(t *testing.T, f *orgFixture, user string) (organization
 	return organization, member
 }
 
-func TestMemberRolesReplaceCustomRolesAtNewMemberEpoch(t *testing.T) {
+func TestMemberRolesReplaceCustomRolesAtMemberEpoch(t *testing.T) {
 	f, s, reader := memberRolesFixture(t, true)
 	if read, write := memberRolesDecisions(t, f, s, 5); read != authorization.Allow || write != authorization.Deny {
 		t.Fatal("fixture direct reader binding", read, write)
@@ -102,8 +103,11 @@ func TestMemberRolesReplaceCustomRolesAtNewMemberEpoch(t *testing.T) {
  (SELECT state FROM organization.role_bindings WHERE role_id='reader' AND user_id='member'),
  (SELECT version::text::numeric::bigint FROM organization.role_bindings WHERE role_id='reader' AND user_id='member'),
  (SELECT state FROM organization.role_bindings WHERE role_id='writer' AND user_id='member'),
- (SELECT organization_member_version::text::numeric::bigint FROM organization.role_bindings WHERE role_id='writer' AND user_id='member')`).Scan(&readerState, &readerVersion, &writerState, &writerMember); err != nil || readerState != "removed" || readerVersion != 2 || writerState != "active" || writerMember != 2 {
+ (SELECT organization_member_version::text::numeric::bigint FROM organization.role_bindings WHERE role_id='writer' AND user_id='member')`).Scan(&readerState, &readerVersion, &writerState, &writerMember); err != nil || readerState != "removed" || readerVersion != 2 || writerState != "active" || writerMember != 1 {
 		t.Fatal("binding rows after replacement", readerState, readerVersion, writerState, writerMember, err)
+	}
+	if _, member := memberRolesVersions(t, f, "member"); member != 1 {
+		t.Fatal("set-only update started a new member epoch", member)
 	}
 	if out, err := s.UpdateMemberRoles(f.ctx, r, "127.0.0.1"); err != nil || !reflect.DeepEqual(out, replaced) {
 		t.Fatal("original key retry changed the outcome", err)
@@ -117,15 +121,18 @@ func TestMemberRolesReplaceCustomRolesAtNewMemberEpoch(t *testing.T) {
 		t.Fatal("same key with another role set executed", err)
 	}
 	// A static-role change keeps the chosen custom roles instead of ending them.
-	promote := memberRolesRequest(t, reader, "promote-with-both", "member", organization.RoleAdministrator, 6, 2, "writer", "reader")
+	promote := memberRolesRequest(t, reader, "promote-with-both", "member", organization.RoleAdministrator, 6, 1, "writer", "reader")
 	if out, err := s.UpdateMemberRoles(f.ctx, promote, "127.0.0.1"); err != nil || out.Receipt.Feature.AfterVersion != 7 {
 		t.Fatal("static change with role set", err)
 	}
 	if read, write := memberRolesDecisions(t, f, s, 7); read != authorization.Allow || write != authorization.Allow {
 		t.Fatal("static change dropped the role set", read, write)
 	}
+	if _, member := memberRolesVersions(t, f, "member"); member != 2 {
+		t.Fatal("static change kept the member epoch", member)
+	}
 	// An empty set ends every direct custom role.
-	clear := memberRolesRequest(t, reader, "clear-roles", "member", organization.RoleAdministrator, 7, 3)
+	clear := memberRolesRequest(t, reader, "clear-roles", "member", organization.RoleAdministrator, 7, 2)
 	if out, err := s.UpdateMemberRoles(f.ctx, clear, "127.0.0.1"); err != nil || out.Receipt.Feature.AfterVersion != 8 {
 		t.Fatal("empty role set", err)
 	}
@@ -238,5 +245,59 @@ func TestMemberRolesRequireIndividualGrantAuthorityAndOrganizationRoles(t *testi
 	promote.Authentication = f.auth("org-test-basic", "member")
 	if out, err := s.UpdateMemberRoles(f.ctx, promote, "127.0.0.1"); !errors.Is(err, organization.ErrForbidden) || out.Receipt.Outcome == identity.CommitOutcomeCommitted {
 		t.Fatal("non-owner granted ownership through a role set", err)
+	}
+}
+
+// A set-only update keeps the member epoch, so a team-derived role and a
+// provider-owned grant keep granting; a static-role change starts a new epoch
+// and ends both, as documented for static transitions.
+func TestMemberRolesSetOnlyKeepsTeamAndProviderGrants(t *testing.T) {
+	f, s, reader := memberRolesFixture(t, true)
+	owner := reader.Authentication
+	p, err := f.service.PrepareCreateTeam(f.ctx, organization.CreateTeamRequest{Authentication: owner, CommandID: commandID(t), OrganizationID: metadataOrganization, OrganizationVersion: 5, TeamID: "engineering", Name: "Engineering", CorrelationID: "member-roles-team"}, "127.0.0.1")
+	commitRole(t, f, p, err)
+	p, err = f.service.PrepareAddTeamMember(f.ctx, organization.TeamMemberRequest{Authentication: owner, CommandID: commandID(t), OrganizationID: metadataOrganization, OrganizationVersion: 6, TeamID: "engineering", TeamVersion: 1, UserID: "member", OrganizationMemberVersion: 1, CorrelationID: "member-roles-team"}, "127.0.0.1")
+	commitRole(t, f, p, err)
+	team := organization.AssignTeamDynamicRoleOperationRequest{Authentication: owner, IdempotencyKey: memberRolesKey(t, "team-writer"), OrganizationID: metadataOrganization, RoleID: "writer", TeamID: "engineering", OrganizationVersion: 7, RoleVersion: 1, TeamVersion: 1, CorrelationID: "member-roles-team-writer"}
+	if _, err := s.AssignTeamDynamicRole(f.ctx, team, "127.0.0.1"); err != nil {
+		t.Fatal("team role assignment", err)
+	}
+	installProviderRoleGrantSchema(t, f)
+	seedProviderRoleGrant(t, f, "provider-a", []string{"reader"})
+	repo, err := organizationpg.NewRepositoryWithProviderRoleGrants(f.pool, organizationpg.Config{MaximumDuration: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, err := organization.NewService(f.sessions, repo, fixturePolicy{}, f.configuration.Core)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decisions := func(epoch uint64) (authorization.Outcome, authorization.Outcome) {
+		t.Helper()
+		var out [2]authorization.Outcome
+		for i, action := range []string{"document.read", "document.write"} {
+			d, err := selected.CheckPermission(f.ctx, organization.PermissionCheckRequest{Authentication: f.auth("org-test-basic", "member"), OrganizationID: metadataOrganization, OrganizationVersion: epoch, Action: authorization.Action(action), ResourceType: "document", ResourceID: "one", CorrelationID: "member-roles-grants"})
+			if err != nil {
+				t.Fatal("permission", action, err)
+			}
+			out[i] = d.Outcome
+		}
+		return out[0], out[1]
+	}
+	// The empty set ends the direct reader binding; read now comes only from
+	// the provider grant and write only from the team.
+	setOnly := memberRolesRequest(t, reader, "set-only-clear", "member", organization.RoleMember, 8, 1)
+	if out, err := s.UpdateMemberRoles(f.ctx, setOnly, "127.0.0.1"); err != nil || out.Receipt.Feature.AfterVersion != 9 {
+		t.Fatal("set-only update", err)
+	}
+	if read, write := decisions(9); read != authorization.Allow || write != authorization.Allow {
+		t.Fatal("set-only update ended team or provider grants", read, write)
+	}
+	promote := memberRolesRequest(t, reader, "static-change-clear", "member", organization.RoleAdministrator, 9, 1)
+	if out, err := s.UpdateMemberRoles(f.ctx, promote, "127.0.0.1"); err != nil || out.Receipt.Feature.AfterVersion != 10 {
+		t.Fatal("static change", err)
+	}
+	if read, write := decisions(10); read != authorization.Deny || write != authorization.Deny {
+		t.Fatal("static change kept epoch-bound team or provider grants", read, write)
 	}
 }
