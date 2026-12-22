@@ -224,3 +224,27 @@ func TestUpdateMemberRolesAndTeamsDeniesInvalidSetsAndTeamDecisions(t *testing.T
 		}
 	}
 }
+
+func TestUpdateMemberRolesAndTeamsExecuteRepeatsTeamDecisions(t *testing.T) {
+	for _, denied := range []organization.Operation{organization.AddTeamMember, organization.RemoveTeamMember} {
+		s, a, _, owner, policy := policyFixtureConfig(t, memberTeamsFixtureTeams(), organization.DomainConfig{}, memberRolesFixtureConfig())
+		c, err := s.PrepareUpdateMemberRolesAndTeams(t.Context(), memberRequestWithRole(t, a, owner.view.Target.Role), nil, []organization.ID{"engineering"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy.beforeReturn = func() {
+			policy.outcome = authorization.Allow
+			if policy.last.Request.Action == authorization.Action(denied) {
+				policy.outcome = authorization.Deny
+			}
+		}
+		executed := false
+		_, err = s.Execute(t.Context(), c, outcomeOwner(func(organization.Command) (organization.StoreResult, error) {
+			executed = true
+			return organization.StoreResult{}, organization.ErrUnavailable
+		}))
+		if !errors.Is(err, organization.ErrForbidden) || executed {
+			t.Fatal("Execute did not repeat the team decision", denied, err)
+		}
+	}
+}
