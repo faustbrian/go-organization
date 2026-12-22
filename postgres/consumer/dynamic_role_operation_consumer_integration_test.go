@@ -640,9 +640,16 @@ func exerciseGenuineDynamicRoleOperations(t *testing.T, ctx context.Context, poo
 				wg.Wait()
 				close(results)
 				var winner organization.StoreResult
+				var inFlight []organization.StoreResult
 				for got := range results {
 					if op == organization.DeleteDynamicRole && (got.err != nil || got.out.Receipt.Outcome != identity.CommitOutcomeCommitted) {
 						t.Fatal("initial natural loser did not recover actual winner", got.err)
+					}
+					if got.err == nil && got.out.Receipt.Outcome == identity.CommitOutcomeInProgress {
+						// Recovery discloses a still-leased original as in progress; it is
+						// accepted only for the winner's own original, checked below.
+						inFlight = append(inFlight, got.out)
+						continue
 					}
 					if got.err == nil && got.out.Receipt.Outcome != identity.CommitOutcomeCommitted {
 						t.Fatal("initial keyed contender returned no original")
@@ -659,6 +666,14 @@ func exerciseGenuineDynamicRoleOperations(t *testing.T, ctx context.Context, poo
 				}
 				if winner.Receipt.Binding.CommandID == "" {
 					t.Fatal("neither initial contender committed")
+				}
+				for _, live := range inFlight {
+					if live.Receipt.Binding != winner.Receipt.Binding || live.OrganizationID != winner.OrganizationID || live.MemberID != winner.MemberID {
+						t.Fatal("in-progress contender disclosed another original")
+					}
+				}
+				if out, err := build(pool, authorize).RecoverOperation(ctx, organization.OperationRecoveryRequest{Authentication: selected.Authentication, Binding: winner.Receipt.Binding}); err != nil || !reflect.DeepEqual(out, winner) {
+					t.Fatal("contended original did not recover as the committed winner", err)
 				}
 				state := "active"
 				if op == organization.DeleteDynamicRole {
