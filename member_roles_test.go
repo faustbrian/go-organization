@@ -132,3 +132,29 @@ func TestUpdateMemberRolesRequiresIndividualGrantDecisions(t *testing.T) {
 		}
 	}
 }
+
+// Preparation alone is not enough: Execute repeats the individual decisions,
+// so a grant withdrawn between preparation and execution denies the update.
+func TestUpdateMemberRolesExecuteRepeatsIndividualGrantDecisions(t *testing.T) {
+	for _, denied := range []organization.Operation{organization.AssignDynamicRole, organization.RevokeDynamicRole} {
+		s, a, _, owner, policy := policyFixtureConfig(t, organization.TeamConfig{}, organization.DomainConfig{}, memberRolesFixtureConfig())
+		c, err := s.PrepareUpdateMemberRoles(t.Context(), memberRequestWithRole(t, a, owner.view.Target.Role), []organization.ID{"auditor"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy.beforeReturn = func() {
+			policy.outcome = authorization.Allow
+			if policy.last.Request.Action == authorization.Action(denied) {
+				policy.outcome = authorization.Deny
+			}
+		}
+		executed := false
+		_, err = s.Execute(t.Context(), c, outcomeOwner(func(organization.Command) (organization.StoreResult, error) {
+			executed = true
+			return organization.StoreResult{}, organization.ErrUnavailable
+		}))
+		if !errors.Is(err, organization.ErrForbidden) || executed {
+			t.Fatal("Execute did not repeat the individual decision", denied, err)
+		}
+	}
+}
