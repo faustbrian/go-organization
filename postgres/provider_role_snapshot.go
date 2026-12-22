@@ -82,7 +82,10 @@ func (r *Repository) PrepareOAuth2ProviderRoleSnapshotUpdate(ctx context.Context
 	defer cancel()
 	input, _ := grants.Value()
 	rows, err := r.pool.Raw().Query(ctx, providerRoleSnapshotSetSQL, providerRoleSnapshotScopeArgs(input.Scope)...)
-	previous, oldGeneration, exists, err := scanOAuth2ProviderRoleSnapshot(rows, err, input.Scope)
+	if err != nil {
+		return OAuth2ProviderRoleSnapshotUpdate{}, storageError(ctx, err)
+	}
+	previous, oldGeneration, exists, err := scanOAuth2ProviderRoleSnapshot(rows, nil, input.Scope)
 	if err != nil {
 		return OAuth2ProviderRoleSnapshotUpdate{}, storageError(ctx, err)
 	}
