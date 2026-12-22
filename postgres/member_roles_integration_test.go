@@ -269,7 +269,11 @@ func TestMemberRolesSetOnlyKeepsTeamAndProviderGrants(t *testing.T) {
 	commitRole(t, f, p, err)
 	p, err = f.service.PrepareAddTeamMember(f.ctx, organization.TeamMemberRequest{Authentication: owner, CommandID: commandID(t), OrganizationID: metadataOrganization, OrganizationVersion: 6, TeamID: "engineering", TeamVersion: 1, UserID: "member", OrganizationMemberVersion: 1, CorrelationID: "member-roles-team"}, "127.0.0.1")
 	commitRole(t, f, p, err)
-	team := organization.AssignTeamDynamicRoleOperationRequest{Authentication: owner, IdempotencyKey: memberRolesKey(t, "team-writer"), OrganizationID: metadataOrganization, RoleID: "writer", TeamID: "engineering", OrganizationVersion: 7, RoleVersion: 1, TeamVersion: 1, CorrelationID: "member-roles-team-writer"}
+	v := teamRoleSnapshot(t, f, organization.DynamicRoleReadRequest{Authentication: owner, OrganizationID: metadataOrganization, RoleID: "writer", TargetTeamID: "engineering", CorrelationID: "member-roles-team-writer"})
+	if v.Organization.Version != 7 {
+		t.Fatal("team setup epoch", v.Organization.Version)
+	}
+	team := organization.AssignTeamDynamicRoleOperationRequest{Authentication: owner, IdempotencyKey: memberRolesKey(t, "team-writer"), OrganizationID: metadataOrganization, RoleID: "writer", TeamID: "engineering", OrganizationVersion: v.Organization.Version, RoleVersion: v.DynamicRole.Version, TeamVersion: v.Team.Version, BindingVersion: v.TeamRoleBinding.Version, CorrelationID: "member-roles-team-writer"}
 	if _, err := s.AssignTeamDynamicRole(f.ctx, team, "127.0.0.1"); err != nil {
 		t.Fatal("team role assignment", err)
 	}
