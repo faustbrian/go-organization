@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add `PrepareUpdateMemberRoles` and `MemberRolesUpdateOperationRequest`:
+  member.update with an explicit set of up to 31 direct custom roles that
+  replaces the member's custom roles at its new membership epoch, under the
+  distinct `organization-membership-roles` command schema. An unchanged static
+  role is admitted with a set; static-only updates are unchanged.
+
 - Add explicit internal organization legal-hold preparation under the existing
   update operation with a distinct configured tenant/actor and legal-hold
   policy resource. Preserve unknown legacy state, monotonic hold/organization

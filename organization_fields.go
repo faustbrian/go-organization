@@ -81,6 +81,13 @@ type OrganizationFieldsInput struct {
 // selected field intent. Native registration must explicitly admit this profile.
 func (in CommandInput) Descriptor() identity.FeatureOperation {
 	d := in.Operation.Descriptor()
+	if in.MemberRoles.Policy != "" {
+		if in.Operation != UpdateMember || in.TeamFields.Profile != (TeamFieldsProfile{}) || in.OrganizationFields.Profile != (OrganizationFieldsProfile{}) {
+			return identity.FeatureOperation{}
+		}
+		d.SchemaID = MemberRolesCommandSchema
+		return d
+	}
 	if in.TeamFields.Profile != (TeamFieldsProfile{}) {
 		if in.OrganizationFields.Profile != (OrganizationFieldsProfile{}) || in.Operation != CreateTeam && in.Operation != UpdateTeam {
 			return identity.FeatureOperation{}

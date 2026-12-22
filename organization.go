@@ -364,6 +364,9 @@ type CommandInput struct {
 	// TeamFields is independently selected on exact create/update team commands.
 	// A zero profile preserves the original team command framing.
 	TeamFields TeamFieldsInput
+	// MemberRoles is selected only on member.update with an explicit custom
+	// role set. A zero value preserves the static-only command framing.
+	MemberRoles MemberRolesInput
 }
 
 type commandState struct {
@@ -385,6 +388,7 @@ func (c Command) Input() (CommandInput, error) {
 	x.DynamicRoles = x.DynamicRoles.clone()
 	x.OrganizationFields.Values = slices.Clone(x.OrganizationFields.Values)
 	x.TeamFields.Values = slices.Clone(x.TeamFields.Values)
+	x.MemberRoles.RoleIDs = slices.Clone(x.MemberRoles.RoleIDs)
 	return x, nil
 }
 func (Command) Format(s fmt.State, _ rune) {
@@ -437,6 +441,10 @@ func (s *Service) PrepareAddMember(ctx context.Context, r MemberRequest) (Comman
 // both organization policy and the changed subject's scoped authority atomically.
 func (s *Service) PrepareUpdateMember(ctx context.Context, r MemberRequest) (Command, error) {
 	return s.prepareMember(ctx, r, UpdateMember)
+}
+
+func (s *Service) prepareMember(ctx context.Context, r MemberRequest, op Operation) (Command, error) {
+	return s.prepareMemberRoles(ctx, r, op, false)
 }
 
 // PrepareUpdate authenticates the human actor and checks current organization
@@ -524,7 +532,10 @@ func (s *Service) PrepareLeaveMember(ctx context.Context, r LeaveRequest) (Comma
 	return s.prepareMember(ctx, MemberRequest{Authentication: r.Authentication, CommandID: r.CommandID, OrganizationID: r.OrganizationID, OrganizationVersion: r.OrganizationVersion, CorrelationID: r.CorrelationID}, LeaveMember)
 }
 
-func (s *Service) prepareMember(ctx context.Context, r MemberRequest, op Operation) (out Command, err error) {
+// prepareMemberRoles freezes member intent. sameRole admits an unchanged
+// static role, which is valid only when an explicit custom role set replaces
+// the member's custom roles at its new membership epoch.
+func (s *Service) prepareMemberRoles(ctx context.Context, r MemberRequest, op Operation, sameRole bool) (out Command, err error) {
 	defer func() {
 		if recover() != nil {
 			out, err = Command{}, ErrUnavailable
@@ -593,7 +604,7 @@ func (s *Service) prepareMember(ctx context.Context, r MemberRequest, op Operati
 			if !v.Target.Role.Valid() || v.Target.AuthorizationVersion == 0 || r.Role == RoleOwner && v.Actor.Role != RoleOwner {
 				return out, ErrForbidden
 			}
-			if v.Target.Role == r.Role {
+			if v.Target.Role == r.Role && !sameRole {
 				return out, ErrConflict
 			}
 		}

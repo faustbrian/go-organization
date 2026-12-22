@@ -59,6 +59,14 @@ epoch, so removal/readmission or a static-role transition cannot revive them.
 Deletion/update effects need no per-member fan-out. Independent organization
 keys and unrelated member/session authority are not revoked by this profile.
 
+`PrepareUpdateMemberRoles` is member.update with an explicit replacement set
+of up to 31 direct custom roles (32 roles with the static role). The native
+owner binds exactly that set at the member's new epoch in the same command, so
+a static-role change can keep chosen custom roles, and an unchanged static role
+is admitted because the set is the change. An empty set ends every direct
+custom role. It uses the distinct `organization-membership-roles` command
+schema, so an adapter that does not register it rejects the command.
+
 `CheckPermission` accepts only the current authenticated member, exact requested
 action/resource and required organization epoch. The external policy may veto
 the check. The existing authorization RBAC evaluator and deny-overrides engine
