@@ -49,6 +49,10 @@ func TestUpdateMemberRolesFreezesSortedSetUnderDistinctSchema(t *testing.T) {
 	if err != nil || got.Receipt.Outcome != identity.CommitOutcomeCommitted {
 		t.Fatal("role set receipt under its own schema", err)
 	}
+	recovery := organization.OperationRecoveryRequest{Authentication: a, Binding: got.Receipt.Binding}
+	if recovery.Validate() != nil {
+		t.Fatal("role set binding is not recoverable")
+	}
 	empty, err := s.PrepareUpdateMemberRoles(t.Context(), memberRequestWithRole(t, a, owner.view.Target.Role), nil)
 	if x, _ := empty.Input(); err != nil || x.MemberRoles.RoleIDs == nil || len(x.MemberRoles.RoleIDs) != 0 || x.MemberRoles.Policy == "" {
 		t.Fatal("empty role set must still select clearing", err)

@@ -66,5 +66,8 @@ func operationRecoveryDescriptor(b identity.CommandBinding) identity.FeatureOper
 	if b.SchemaID == "organization-team-fields" && (op == CreateTeam || op == UpdateTeam) {
 		descriptor.SchemaID = "organization-team-fields"
 	}
+	if b.SchemaID == MemberRolesCommandSchema && op == UpdateMember {
+		descriptor.SchemaID = MemberRolesCommandSchema
+	}
 	return descriptor
 }
