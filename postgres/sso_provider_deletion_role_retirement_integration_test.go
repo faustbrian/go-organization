@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -309,5 +310,40 @@ func TestSSOProviderDeletionRoleRetirementFencesWritesStartedBeforeAdmission(t *
 				t.Fatal("post-admission write changed original retained link", count, err)
 			}
 		})
+	}
+}
+
+// The same-Work fence judges the observation by database time, whatever the
+// application clock says. A clock that trails by an hour (expired at database
+// time) or leads by an hour (verified in the database's future) cannot pass,
+// while one that trails by 100ms still commits.
+func TestCredentialAuthorityFenceUsesDatabaseTimeNotApplicationClock(t *testing.T) {
+	f, p := roleRetirementFixture(t)
+	for _, offset := range []time.Duration{-time.Hour, time.Hour} {
+		repository, err := organizationpg.NewRepository(f.pool, organizationpg.Config{MaximumDuration: time.Second, Clock: offsetClock(offset)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.repository, p.applyErr, p.finalErr = repository, nil, nil
+		coordinator, command, plan := roleRetirementNativeCommand(t, f, p)
+		if result, _ := executeDirectoryTeamNative(f.ctx, coordinator, command, plan); result.Outcome == identity.CommitOutcomeCommitted {
+			t.Fatal("application clock extended authority past database time", offset)
+		}
+		if denied := errors.Join(p.applyErr, p.finalErr); !errors.As(denied, &identity.ForbiddenError{}) {
+			t.Fatal("skewed observation was not refused by the fence", offset, p.applyErr, p.finalErr)
+		}
+	}
+	var markers int64
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*) FROM organization.provider_role_grants WHERE retired_deletion_cascade_id IS NOT NULL`).Scan(&markers); err != nil || markers != 0 {
+		t.Fatal("refused observation retired links", markers, err)
+	}
+	repository, err := organizationpg.NewRepository(f.pool, organizationpg.Config{MaximumDuration: time.Second, Clock: offsetClock(-100 * time.Millisecond)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.repository = repository
+	coordinator, command, plan := roleRetirementNativeCommand(t, f, p)
+	if result, err := executeDirectoryTeamNative(f.ctx, coordinator, command, plan); err != nil || result.Outcome != identity.CommitOutcomeCommitted {
+		t.Fatal("application clock 100ms behind the database was refused", err, result.Outcome, p.applyErr, p.finalErr)
 	}
 }

@@ -234,6 +234,14 @@ with the existing PostgreSQL organization repository can use
 `repository.CredentialAuthority()` to borrow the same native owner. Neither
 operation grants permission or changes the required schema or Work fences.
 
+Observations are stamped and checked against the system clock by default.
+`credentialauthority.NewRepositoryWithClock(pool, maximumDuration, clock)` and
+`Config.Clock` on the organization repository take the application clock
+instead, so an application whose clock differs from real time accepts its own
+observations. Use the same clock as the Service's `Core.Clock`. The same-Work
+fences still judge every observation by database time, so the clock cannot
+extend an observation's validity.
+
 Install the optional `CredentialAuthorityMigrationSource` at an unused permanent
 version after the existing organization history before selecting credential
 authority. It adds `credential_version` to the actual organization row, not a

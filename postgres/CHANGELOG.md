@@ -3,9 +3,11 @@
 ## Unreleased
 
 - Accept an optional application clock in `Config.Clock` and
-  `credentialauthority.NewRepositoryWithClock`. Credential-authority
-  observations and the fence's first freshness check use it; nil keeps the
-  system clock. The database fence still checks database time.
+  `credentialauthority.NewRepositoryWithClock`. The repository stamps
+  credential-authority observations with it and uses it for every freshness
+  check before the database fence; nil keeps the system clock. The
+  directory membership constructors, which have no repository, keep the
+  system clock. Database fences still check database time.
 
 - Admit only the distinct selected SCIM Group-add preparation to exact mapped
   source observation in its original Apply/final-check Work. Keep User/dry-run

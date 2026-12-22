@@ -469,3 +469,37 @@ func (s *providerRoleProjectionFenceStore) Write(context.Context, [32]byte, uint
 	s.writes++
 	return false, nil
 }
+
+// The final freshness check after the projection advance uses the same
+// configured application clock that stamped the observation, so a clock that
+// leads real time still advances.
+func TestAdvanceProviderRoleProjectionUsesConfiguredClock(t *testing.T) {
+	f := newOrgFixture(t, organizationpg.DynamicRoleMigrationSource{Version: 305},
+		organizationpg.ProviderRoleGrantMigrationSource{Version: 306},
+		organizationpg.ProviderRoleSourceProjectionMigrationSource{Version: 307},
+		organizationpg.CredentialAuthorityMigrationSource{Version: 308})
+	const tenant identity.TenantID = "org-test-basic"
+	f.create(t, string(tenant))
+	keys, err := keyring.New(map[string][]byte{"projection-fence": make([]byte, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	crypto, err := envelope.NewService(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &providerRoleProjectionFenceStore{advance: func(_ context.Context, epoch uint64) (uint64, error) { return epoch, nil }}
+	app := offsetClock(time.Hour)
+	repo, err := organizationpg.NewRepositoryWithProviderRoleProjection(f.pool, organizationpg.Config{MaximumDuration: time.Second, Clock: app}, organizationpg.ProviderRoleProjectionConfig{
+		TenantID: tenant, OrganizationID: metadataOrganization, Store: store, Envelope: crypto, KeyReference: "projection-fence",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := organization.CredentialAuthorityQuery{TenantID: tenant, OrganizationID: metadataOrganization}
+	before := app.Now()
+	o, err := repo.AdvanceProviderRoleProjection(f.ctx, tenant, metadataOrganization)
+	if err != nil || o.ReadStartedAt.Before(before) || o.Validate(q, app.Now()) != nil || len(store.epochs) != 1 {
+		t.Fatalf("leading application clock refused its own projection advance: %+v, %v", o, err)
+	}
+}

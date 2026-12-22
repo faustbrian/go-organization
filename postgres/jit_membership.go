@@ -9,7 +9,6 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"time"
 
 	authority "github.com/faustbrian/go-authorization/v3/postgres"
 	identity "github.com/faustbrian/go-identity"
@@ -124,7 +123,7 @@ func (r *Repository) applyProviderJITMembership(ctx context.Context, w kernel.Wo
 		return identity.ForbiddenError{}
 	}
 	query := organization.CredentialAuthorityQuery{TenantID: input.Owner.TenantID, OrganizationID: input.Owner.OrganizationID}
-	if input.Owner.Validate(query, time.Now().UTC()) != nil {
+	if input.Owner.Validate(query, r.now()) != nil {
 		return identity.ForbiddenError{}
 	}
 	if err := lockMembershipTenant(ctx, w, input.Owner.TenantID); err != nil {

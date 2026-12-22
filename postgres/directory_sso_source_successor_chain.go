@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"time"
 
 	organization "github.com/faustbrian/go-organization"
 )
@@ -31,7 +30,7 @@ func (r *Repository) RecoverSSODirectorySourceSuccessorChain(ctx context.Context
 		return zero, err
 	}
 	query := organization.CredentialAuthorityQuery{TenantID: original.TenantID, OrganizationID: original.OrganizationID}
-	now := time.Now().UTC()
+	now := r.now()
 	if original.Validate(query, now) != nil || current.Validate(query, now) != nil ||
 		original.CredentialVersion != current.CredentialVersion || current.Version < original.Version {
 		return zero, organization.ErrForbidden
@@ -41,12 +40,12 @@ func (r *Repository) RecoverSSODirectorySourceSuccessorChain(ctx context.Context
 			return zero, organization.ErrForbidden
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, min(r.maximum, time.Until(original.ValidUntil)))
+	ctx, cancel := context.WithTimeout(ctx, min(r.maximum, original.ValidUntil.Sub(r.now())))
 	defer cancel()
 	if err := r.validateDirectorySourceSuccessorChain(ctx, current, children, original.Version); err != nil {
 		return zero, err
 	}
-	if original.Validate(query, time.Now().UTC()) != nil {
+	if original.Validate(query, r.now()) != nil {
 		return zero, organization.ErrForbidden
 	}
 	original.Version = current.Version

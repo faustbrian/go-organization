@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"math"
 	"strconv"
-	"time"
 
 	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
@@ -98,7 +97,7 @@ func (r *Repository) RecoverDirectoryMembershipSuccessor(ctx context.Context, so
 	b := receipt.Binding
 	q := source.organizationQuery()
 	if err != nil || b.RecordID != record || b.TenantID != source.TenantID || b.UserID != source.UserID || b.ActorKind != authorization.SubjectServiceAccount ||
-		receipt.Outcome != identity.CommitOutcomeCommitted || receipt.Feature == nil || receipt.Validate() != nil || original.Validate(q, time.Now().UTC()) != nil {
+		receipt.Outcome != identity.CommitOutcomeCommitted || receipt.Feature == nil || receipt.Validate() != nil || original.Validate(q, r.now()) != nil {
 		return zero, organization.ErrForbidden
 	}
 	switch receipt.Feature.Operation {
@@ -111,7 +110,7 @@ func (r *Repository) RecoverDirectoryMembershipSuccessor(ctx context.Context, so
 
 func (r *Repository) recoverDirectorySuccessor(ctx context.Context, q organization.CredentialAuthorityQuery, original organization.CredentialAuthorityObservation, receipt identity.CommandResult, digest [32]byte) (organization.CredentialAuthorityObservation, error) {
 	var zero organization.CredentialAuthorityObservation
-	ctx, cancel := context.WithTimeout(ctx, min(r.maximum, time.Until(original.ValidUntil)))
+	ctx, cancel := context.WithTimeout(ctx, min(r.maximum, original.ValidUntil.Sub(r.now())))
 	defer cancel()
 	b := receipt.Binding
 	var after string
@@ -119,7 +118,7 @@ func (r *Repository) recoverDirectorySuccessor(ctx context.Context, q organizati
 		string(b.CommandID), string(b.TenantID), string(q.OrganizationID), string(b.UserID), string(b.ActorID), b.OperationID, digest[:],
 		strconv.FormatUint(receipt.Feature.BeforeVersion, 10), strconv.FormatUint(receipt.Feature.AfterVersion, 10),
 		strconv.FormatUint(original.Version, 10), strconv.FormatUint(original.CredentialVersion, 10)).Scan(&after)
-	if original.Validate(q, time.Now().UTC()) != nil {
+	if original.Validate(q, r.now()) != nil {
 		return zero, organization.ErrForbidden
 	}
 	if err != nil {

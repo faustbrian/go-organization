@@ -120,7 +120,7 @@ func (r *Repository) AdvanceProviderRoleProjection(ctx context.Context, tenant i
 	if err != nil || floor < observed.Version {
 		return zero, organization.ErrUnavailable
 	}
-	if err := observed.Validate(query, time.Now().UTC()); err != nil {
+	if err := observed.Validate(query, r.now()); err != nil {
 		return zero, err
 	}
 	return observed, nil

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"time"
 
 	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
@@ -151,7 +150,7 @@ func (r *Repository) validateDirectorySourceSuccessorChain(ctx context.Context, 
 		return err
 	}
 	query := organization.CredentialAuthorityQuery{TenantID: current.TenantID, OrganizationID: current.OrganizationID}
-	if current.Validate(query, time.Now().UTC()) != nil {
+	if current.Validate(query, r.now()) != nil {
 		return organization.ErrForbidden
 	}
 
@@ -172,7 +171,7 @@ func (r *Repository) validateDirectorySourceSuccessorChain(ctx context.Context, 
 		commandIDs[i], indices[commandID] = commandID, i
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, min(r.maximum, time.Until(current.ValidUntil)))
+	ctx, cancel := context.WithTimeout(ctx, min(r.maximum, current.ValidUntil.Sub(r.now())))
 	defer cancel()
 	rows, err := r.pool.Raw().Query(ctx, validateDirectoryMembershipSuccessorChainSQL,
 		commandIDs, string(current.TenantID), string(current.OrganizationID),
@@ -223,7 +222,7 @@ func (r *Repository) validateDirectorySourceSuccessorChain(ctx context.Context, 
 	if originalVersion != 0 && transitions[0].before != originalVersion {
 		return organization.ErrForbidden
 	}
-	if transitions[len(transitions)-1].after != current.Version || current.Validate(query, time.Now().UTC()) != nil {
+	if transitions[len(transitions)-1].after != current.Version || current.Validate(query, r.now()) != nil {
 		return organization.ErrForbidden
 	}
 	return ctx.Err()

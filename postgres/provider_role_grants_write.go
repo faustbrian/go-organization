@@ -9,7 +9,6 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"time"
 
 	authority "github.com/faustbrian/go-authorization/v3/postgres"
 	identity "github.com/faustbrian/go-identity"
@@ -254,7 +253,7 @@ func (r *Repository) lockProviderRoleMember(ctx context.Context, w kernel.Work, 
 func (r *Repository) lockProviderRoleOrganizationChange(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, expected organization.CredentialAuthorityObservation, scope organization.ProviderRoleGrantScope) error {
 	// Take the write-compatible aggregate lock before membership. The callback's
 	// browser actor is not the resolved human, so this is an owner-only fence.
-	if expected.Validate(providerRoleMemberQuery(scope), time.Now().UTC()) != nil {
+	if expected.Validate(providerRoleMemberQuery(scope), r.now()) != nil {
 		return identity.ForbiddenError{}
 	}
 	binding, _, _, err := w.FeatureScope(owner)
