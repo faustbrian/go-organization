@@ -4,8 +4,10 @@
 
 - Add `ContributorConfig.MemberRoles`, `OperationService.UpdateMemberRoles` and
   `Service.PrepareUpdateMemberRoles`: member.update that replaces the member's
-  direct custom roles with an explicit set at its new epoch, in the same
-  original command.
+  direct custom roles with an explicit set in the same original command. A
+  set-only update keeps the member epoch and advances only the authorization
+  version; a static-role change starts a new epoch, which ends team, provider
+  and directory grants.
 
 - Accept an optional application clock in `Config.Clock` and
   `credentialauthority.NewRepositoryWithClock`. The repository stamps

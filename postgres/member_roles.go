@@ -97,6 +97,18 @@ func (p *Contributor) writeMemberRoles(ctx context.Context, w kernel.Work, c nat
  AND role_id NOT IN (SELECT jsonb_array_elements_text($4::jsonb))`, string(b.TenantID), string(c.org.ID), string(b.UserID), set); e != nil {
 		return e
 	}
+	// Fail closed: a binding the end-others update could not end, such as one
+	// already at the maximum version, must not keep granting outside the set.
+	var remaining bool
+	rows, e := w.Query(ctx, `SELECT EXISTS(SELECT 1 FROM organization.role_bindings
+ WHERE tenant_id=$1 AND organization_id=$2 AND user_id=$3 AND state='active'
+ AND role_id NOT IN (SELECT jsonb_array_elements_text($4::jsonb)))`, string(b.TenantID), string(c.org.ID), string(b.UserID), set)
+	if e = one(rows, e, &remaining); e != nil {
+		return e
+	}
+	if remaining {
+		return identity.ConflictError{}
+	}
 	if len(c.memberRoles.RoleIDs) == 0 {
 		return nil
 	}

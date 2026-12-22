@@ -369,14 +369,16 @@ whole-M23 qualification is enabled by this profile.
 Set `ContributorConfig.MemberRoles` (dynamic roles required) to admit
 `OperationService.UpdateMemberRoles` and the direct-Go
 `Service.PrepareUpdateMemberRoles`. They are member.update with the complete set
-of up to 31 direct custom roles. In the same original command the member's static
-role and version advance, every listed role must be an active custom role of the
-organization (locked against concurrent deletion), every other active direct
-binding of the member ends, and exactly the listed roles are bound at the new
-member epoch. A static-role change can therefore keep chosen custom roles; an
-unchanged static role is admitted, and the last owner may change its own custom
-roles while remaining owner. An empty set ends every direct custom role.
-Team-derived and provider-owned grants are unchanged. The set is part of the
+of up to 31 direct custom roles. In the same original command every listed role
+must be an active custom role of the organization (locked against concurrent
+deletion), every other active direct binding of the member ends, and exactly the
+listed roles are bound at the member's epoch. A set-only update (static role
+unchanged) keeps the member epoch and advances only `authorization_version`, so
+team memberships and provider and directory grants keep granting. A static-role
+change starts a new epoch and binds the set there, which ends team, provider and
+directory grants as for any static transition. The last owner may change its own
+custom roles while remaining owner. An empty set ends every direct custom role.
+The set is part of the
 original key's intent: a retry with another set conflicts. Unknown roles and
 stale versions conflict without effects. No migration is added.
 

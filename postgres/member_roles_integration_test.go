@@ -161,6 +161,17 @@ func TestMemberRolesDenyUnknownRoleStaleVersionAndPlainMember(t *testing.T) {
 			t.Fatal("denied role set update", tc.name, err)
 		}
 	}
+	// A direct binding that cannot be ended (already at the maximum version)
+	// fails the update closed instead of granting outside the set.
+	if _, err := f.pool.Raw().Exec(f.ctx, `UPDATE organization.role_bindings SET version=18446744073709551615 WHERE role_id='reader' AND user_id='member'`); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := s.UpdateMemberRoles(f.ctx, memberRolesRequest(t, reader, "unendable-binding", "member", organization.RoleMember, 5, 1, "writer"), "127.0.0.1"); !errors.Is(err, organization.ErrConflict) || out.Receipt.Outcome == identity.CommitOutcomeCommitted {
+		t.Fatal("role set left a binding outside the set granting", err)
+	}
+	if _, err := f.pool.Raw().Exec(f.ctx, `UPDATE organization.role_bindings SET version=1 WHERE role_id='reader' AND user_id='member'`); err != nil {
+		t.Fatal(err)
+	}
 	plain := memberRolesRequest(t, reader, "plain-member", "owner", organization.RoleOwner, 5, 1, "writer")
 	plain.Authentication = f.auth("org-test-basic", "member")
 	if out, err := s.UpdateMemberRoles(f.ctx, plain, "127.0.0.1"); !errors.Is(err, organization.ErrForbidden) || out.Receipt.Outcome == identity.CommitOutcomeCommitted {
