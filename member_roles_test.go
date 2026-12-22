@@ -158,3 +158,69 @@ func TestUpdateMemberRolesExecuteRepeatsIndividualGrantDecisions(t *testing.T) {
 		}
 	}
 }
+
+func memberTeamsFixtureTeams() organization.TeamConfig {
+	return organization.TeamConfig{Version: 1, MaximumTeams: 10, MaximumMembers: 100}
+}
+
+func TestUpdateMemberRolesAndTeamsFreezesSortedTeamSet(t *testing.T) {
+	s, a, _, owner, policy := policyFixtureConfig(t, memberTeamsFixtureTeams(), organization.DomainConfig{}, memberRolesFixtureConfig())
+	var actions []authorization.Action
+	policy.beforeReturn = func() { actions = append(actions, policy.last.Request.Action) }
+	c, err := s.PrepareUpdateMemberRolesAndTeams(t.Context(), memberRequestWithRole(t, a, owner.view.Target.Role), []organization.ID{"auditor"}, []organization.ID{"support", "engineering"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, _ := c.Input()
+	if !x.MemberRoles.Teams || !reflect.DeepEqual(x.MemberRoles.TeamIDs, []organization.ID{"engineering", "support"}) || x.Binding.SchemaID != organization.MemberRolesCommandSchema {
+		t.Fatal("team set was not frozen sorted", x.MemberRoles)
+	}
+	for _, want := range []organization.Operation{organization.AddTeamMember, organization.RemoveTeamMember} {
+		if !slices.Contains(actions, authorization.Action(want)) {
+			t.Fatal("individual team decision was not requested", want, actions)
+		}
+	}
+	empty, err := s.PrepareUpdateMemberRolesAndTeams(t.Context(), memberRequestWithRole(t, a, owner.view.Target.Role), nil, nil)
+	if x, _ := empty.Input(); err != nil || !x.MemberRoles.Teams || x.MemberRoles.TeamIDs == nil || len(x.MemberRoles.TeamIDs) != 0 {
+		t.Fatal("empty team set must still select clearing", err)
+	}
+	roles, err := s.PrepareUpdateMemberRoles(t.Context(), memberRequestWithRole(t, a, owner.view.Target.Role), nil)
+	if x, _ := roles.Input(); err != nil || x.MemberRoles.Teams || x.MemberRoles.TeamIDs != nil {
+		t.Fatal("role-only update selected team replacement", err)
+	}
+}
+
+func TestUpdateMemberRolesAndTeamsDeniesInvalidSetsAndTeamDecisions(t *testing.T) {
+	tooMany := make([]organization.ID, organization.MaximumMemberTeams+1)
+	for i := range tooMany {
+		tooMany[i] = organization.ID(fmt.Sprintf("team-%02d", i))
+	}
+	for name, ids := range map[string][]organization.ID{"duplicate": {"engineering", "engineering"}, "unsafe": {"bad\nteam"}, "too-many": tooMany} {
+		s, a, _, owner, _ := policyFixtureConfig(t, memberTeamsFixtureTeams(), organization.DomainConfig{}, memberRolesFixtureConfig())
+		if _, err := s.PrepareUpdateMemberRolesAndTeams(t.Context(), memberRequestWithRole(t, a, owner.view.Target.Role), nil, ids); !errors.Is(err, organization.ErrInvalidInput) {
+			t.Fatal("invalid team set admitted", name, err)
+		}
+		if (organization.MemberRolesUpdateOperationRequest{ReplaceTeams: true, TeamIDs: ids}).Validate() == nil {
+			t.Fatal("invalid team set passed request validation", name)
+		}
+	}
+	if (organization.MemberRolesUpdateOperationRequest{TeamIDs: []organization.ID{"engineering"}}).Validate() == nil {
+		t.Fatal("team IDs without ReplaceTeams passed validation")
+	}
+	s, a, _, owner, _ := policyFixtureConfig(t, organization.TeamConfig{}, organization.DomainConfig{}, memberRolesFixtureConfig())
+	if _, err := s.PrepareUpdateMemberRolesAndTeams(t.Context(), memberRequestWithRole(t, a, owner.view.Target.Role), nil, []organization.ID{"engineering"}); !errors.Is(err, organization.ErrInvalidInput) {
+		t.Fatal("team set admitted without teams", err)
+	}
+	for _, denied := range []organization.Operation{organization.AddTeamMember, organization.RemoveTeamMember} {
+		s, a, _, owner, policy := policyFixtureConfig(t, memberTeamsFixtureTeams(), organization.DomainConfig{}, memberRolesFixtureConfig())
+		policy.beforeReturn = func() {
+			policy.outcome = authorization.Allow
+			if policy.last.Request.Action == authorization.Action(denied) {
+				policy.outcome = authorization.Deny
+			}
+		}
+		if _, err := s.PrepareUpdateMemberRolesAndTeams(t.Context(), memberRequestWithRole(t, a, owner.view.Target.Role), nil, []organization.ID{"engineering"}); !errors.Is(err, organization.ErrForbidden) {
+			t.Fatal("team set admitted without the individual team decision", denied, err)
+		}
+	}
+}

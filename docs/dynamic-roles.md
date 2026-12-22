@@ -74,6 +74,12 @@ grants, as above. Each set update needs the same
 operations, at preparation and again at execution. As with `AssignDynamicRole`,
 an owner or administrator may replace its own custom roles.
 
+`PrepareUpdateMemberRolesAndTeams` also replaces the member's complete set of
+up to 32 teams in the same command: the member ends up in exactly the listed
+existing teams at its epoch, and an empty set ends every team membership. It
+additionally needs the same `AddTeamMember` and `RemoveTeamMember` decisions as
+the individual team operations, at preparation and again at execution.
+
 `CheckPermission` accepts only the current authenticated member, exact requested
 action/resource and required organization epoch. The external policy may veto
 the check. The existing authorization RBAC evaluator and deny-overrides engine

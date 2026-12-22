@@ -389,6 +389,7 @@ func (c Command) Input() (CommandInput, error) {
 	x.OrganizationFields.Values = slices.Clone(x.OrganizationFields.Values)
 	x.TeamFields.Values = slices.Clone(x.TeamFields.Values)
 	x.MemberRoles.RoleIDs = slices.Clone(x.MemberRoles.RoleIDs)
+	x.MemberRoles.TeamIDs = slices.Clone(x.MemberRoles.TeamIDs)
 	return x, nil
 }
 func (Command) Format(s fmt.State, _ rune) {

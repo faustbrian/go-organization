@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add `PrepareUpdateMemberRolesAndTeams` and
+  `MemberRolesUpdateOperationRequest.ReplaceTeams`/`TeamIDs`: a member role-set
+  update that also replaces the member's complete set of up to 32 teams. It
+  needs the AddTeamMember and RemoveTeamMember decisions as well.
+
 - Add `PrepareUpdateMemberRoles` and `MemberRolesUpdateOperationRequest`:
   member.update with an explicit set of up to 31 direct custom roles that
   replaces the member's custom roles, under the distinct
