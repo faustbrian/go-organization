@@ -290,10 +290,11 @@ func TestCredentialAuthorityObservationRefusesClockLeadingDatabase(t *testing.T)
 	}
 	now := time.Now()
 	for name, c := range map[string]clock.Clock{
-		"frozen one hour ahead":     frozenClock(now.Add(time.Hour)),
-		"running one hour ahead":    offsetClock(time.Hour),
-		"verified one hour ahead":   &stepClock{first: now, then: now.Add(time.Hour)},
-		"running six seconds ahead": offsetClock(6 * time.Second),
+		"frozen one hour ahead":  frozenClock(now.Add(time.Hour)),
+		"running one hour ahead": offsetClock(time.Hour),
+		// Within ValidUntil, so only the VerifiedAt lead check can refuse it.
+		"verified ten seconds ahead":   &stepClock{first: now, then: now.Add(10 * time.Second)},
+		"running thirty seconds ahead": offsetClock(30 * time.Second),
 	} {
 		if o, err := observe(c); !errors.Is(err, organization.ErrForbidden) || o != (organization.CredentialAuthorityObservation{}) {
 			t.Fatal("leading clock observation accepted:", name, err)

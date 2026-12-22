@@ -241,7 +241,8 @@ instead, so an application whose clock differs from real time accepts its own
 observations. Use the same clock as the Service's `Core.Clock`. An
 observation is refused when the clock leads database time by more than five
 seconds, and the same-Work fences judge every observation by database time,
-so a clock that leads and then stops or slows cannot extend its validity.
+so a clock that leads and then stops or slows cannot keep an observation valid
+more than about 25 seconds after its database read.
 
 The repository-free directory membership constructors,
 `NewDirectoryMembershipUpdate`, `NewManagedSCIMMembershipWithdrawal`,
