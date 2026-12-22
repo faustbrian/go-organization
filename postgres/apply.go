@@ -316,7 +316,8 @@ func (p *Contributor) mutateMember(ctx context.Context, w kernel.Work, c nativeC
 		if !target.Active {
 			return identity.ForbiddenError{}
 		}
-		if target.Role == organization.RoleOwner && owners < 2 {
+		// A role-set update that keeps the last owner an owner demotes nobody.
+		if target.Role == organization.RoleOwner && owners < 2 && (c.operation != organization.UpdateMember || c.role != organization.RoleOwner) {
 			return identity.ForbiddenError{}
 		}
 	}
@@ -370,6 +371,9 @@ func (p *Contributor) mutateMember(ctx context.Context, w kernel.Work, c nativeC
 	}
 	if n != 1 {
 		return identity.ConflictError{}
+	}
+	if c.memberRoles.Policy != "" {
+		return p.writeMemberRoles(ctx, w, c)
 	}
 	return nil
 }

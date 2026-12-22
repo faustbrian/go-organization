@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add `ContributorConfig.MemberRoles`, `OperationService.UpdateMemberRoles` and
+  `Service.PrepareUpdateMemberRoles`: member.update that replaces the member's
+  direct custom roles with an explicit set at its new epoch, in the same
+  original command.
+
 - Accept an optional application clock in `Config.Clock` and
   `credentialauthority.NewRepositoryWithClock`. The repository stamps
   credential-authority observations with it and uses it for every freshness

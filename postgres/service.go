@@ -650,6 +650,9 @@ func unknown(b identity.CommandBinding) identity.CommandResult {
 	if b.SchemaID == teamFieldsCommandSchema {
 		op = teamFieldsDescriptor(organization.Operation(b.OperationID))
 	}
+	if b.SchemaID == memberRolesCommandSchema {
+		op = memberRolesDescriptor(organization.Operation(b.OperationID))
+	}
 	if organization.Operation(b.OperationID) == directoryOrganizationImport {
 		op = directoryOrganizationImportOperation()
 	}

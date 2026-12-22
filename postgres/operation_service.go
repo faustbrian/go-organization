@@ -189,7 +189,7 @@ func (s *OperationService) RecoverOperation(ctx context.Context, r organization.
 	if organization.Operation(r.Binding.OperationID) == organization.RemoveMember {
 		return state.source.Recover(ctx, r.Authentication, Recovery{Binding: r.Binding})
 	}
-	p := &operationInvocation{state: state, op: organization.Operation(r.Binding.OperationID), organizationFields: r.Binding.SchemaID == organizationFieldsCommandSchema, teamFields: r.Binding.SchemaID == teamFieldsCommandSchema}
+	p := &operationInvocation{state: state, op: organization.Operation(r.Binding.OperationID), organizationFields: r.Binding.SchemaID == organizationFieldsCommandSchema, teamFields: r.Binding.SchemaID == teamFieldsCommandSchema, memberRoles: r.Binding.SchemaID == memberRolesCommandSchema}
 	service, err := state.compose(p)
 	if err != nil {
 		return organization.StoreResult{}, err
@@ -205,6 +205,7 @@ type operationInvocation struct {
 	op                      organization.Operation
 	organizationFields      bool
 	teamFields              bool
+	memberRoles             bool
 	original                organization.Command
 	originalBinding         identity.CommandBinding
 	retainedPreparedCommand PreparedCommand
@@ -222,6 +223,9 @@ func (p *operationInvocation) feature() kernel.FeatureRegistration {
 	}
 	if p.teamFields {
 		operation = teamFieldsDescriptor(p.op)
+	}
+	if p.memberRoles {
+		operation = memberRolesDescriptor(p.op)
 	}
 	if p.op == organization.TeamActiveSet {
 		operation = session.TeamSelectionOperation()

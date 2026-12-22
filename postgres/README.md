@@ -364,6 +364,22 @@ policy; absent bindings/tombstones never establish a successful original receipt
 and unknown outcomes never authorize redispatch. No HTTP/Reference route or
 whole-M23 qualification is enabled by this profile.
 
+## Member update with a custom role set
+
+Set `ContributorConfig.MemberRoles` (dynamic roles required) to admit
+`OperationService.UpdateMemberRoles` and the direct-Go
+`Service.PrepareUpdateMemberRoles`. They are member.update with the complete set
+of up to 31 direct custom roles. In the same original command the member's static
+role and version advance, every listed role must be an active custom role of the
+organization (locked against concurrent deletion), every other active direct
+binding of the member ends, and exactly the listed roles are bound at the new
+member epoch. A static-role change can therefore keep chosen custom roles; an
+unchanged static role is admitted, and the last owner may change its own custom
+roles while remaining owner. An empty set ends every direct custom role.
+Team-derived and provider-owned grants are unchanged. The set is part of the
+original key's intent: a retry with another set conflicts. Unknown roles and
+stale versions conflict without effects. No migration is added.
+
 ## Original-key direct role assignment and exact-binding revocation
 
 `OperationService.AssignDynamicRole` binds one chosen role to one current member

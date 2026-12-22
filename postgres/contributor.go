@@ -57,6 +57,9 @@ type ContributorConfig struct {
 	OrganizationFields *organization.OrganizationFieldsConfig
 	// TeamFields selects separately migrated typed team metadata.
 	TeamFields *organization.TeamFieldsConfig
+	// MemberRoles selects member.update with an explicit custom role set.
+	// It requires enabled DynamicRoles and their installed native schema.
+	MemberRoles bool
 }
 
 // ActiveTeamConfig selects the trusted browser synchronizer key for native
@@ -98,6 +101,7 @@ type Contributor struct {
 	ssoEvidence           *ssoDomainEvidenceProfile
 	organizationFields    organization.OrganizationFieldsProfile
 	teamFields            organization.TeamFieldsProfile
+	memberRoles           bool
 }
 
 var _ kernel.FeatureCommitContributor = (*Contributor)(nil)
@@ -152,6 +156,12 @@ func NewContributor(repository *Repository, c ContributorConfig) (*Contributor, 
 		participant.config.TeamFields = &selected
 		participant.teamFields = profile
 	}
+	if c.MemberRoles {
+		if c.DynamicRoles.Version == 0 {
+			return nil, organization.ErrInvalidInput
+		}
+		participant.memberRoles = true
+	}
 	if c.ActiveOrganization {
 		var err error
 		participant.selection, err = sessionpg.NewOrganizationSelectionEffect(c.Session, sessionpg.OrganizationPasswordSessionAdmission{Profile: c.Profile, Authority: repository})
@@ -190,6 +200,9 @@ func (p *Contributor) FeatureOperations() []identity.FeatureOperation {
 	}
 	if p != nil && p.teamFields != (organization.TeamFieldsProfile{}) {
 		ops = append(ops, teamFieldsDescriptor(organization.CreateTeam), teamFieldsDescriptor(organization.UpdateTeam))
+	}
+	if p != nil && p.memberRoles {
+		ops = append(ops, memberRolesDescriptor(organization.UpdateMember))
 	}
 	if p != nil && p.config.DirectoryImport.valid() {
 		ops = append(ops, directoryOrganizationImportOperation())
@@ -257,6 +270,7 @@ type nativeCommand struct {
 	directoryImport                         *directoryOrganizationImportIntent
 	organizationFields                      organization.OrganizationFieldsInput
 	teamFields                              organization.TeamFieldsInput
+	memberRoles                             organization.MemberRolesInput
 }
 
 func text(name, value string) identity.FeatureField {
@@ -311,6 +325,13 @@ func (p *Contributor) mapCommand(c organization.Command) (identity.Command, erro
 			return identity.Command{}, organization.ErrInvalidInput
 		}
 		fields, err := x.TeamFields.FeatureFields()
+		if err != nil {
+			return identity.Command{}, err
+		}
+		f = append(f, fields...)
+	}
+	if x.MemberRoles.Policy != "" {
+		fields, err := p.memberRolesFields(x)
 		if err != nil {
 			return identity.Command{}, err
 		}
@@ -433,6 +454,15 @@ func (p *Contributor) decode(command identity.Command) (nativeCommand, error) {
 			return bad()
 		}
 		want += 4 + 2*len(selectedTeamFields.Values)
+	}
+	var selectedMemberRoles organization.MemberRolesInput
+	if s.Operation.SchemaID == memberRolesCommandSchema {
+		var err error
+		selectedMemberRoles, err = p.decodeMemberRoles(values)
+		if err != nil || op != organization.UpdateMember {
+			return bad()
+		}
+		want += 2
 	}
 	if isLifecycleMutation(op) {
 		want += 3
@@ -579,7 +609,7 @@ func (p *Contributor) decode(command identity.Command) (nativeCommand, error) {
 		if op == organization.RemoveMember && (c.target.Version == 0 || !c.target.Role.Valid() || c.target.AuthorizationVersion == 0 || c.role != "" || c.target.Role == organization.RoleOwner && c.actor.Role != organization.RoleOwner) {
 			return bad()
 		}
-		if op == organization.UpdateMember && (c.target.Version == 0 || c.target.Version == ^uint64(0) || !c.target.Role.Valid() || c.target.AuthorizationVersion == 0 || !c.role.Valid() || c.role == c.target.Role || c.user.Status != identity.StatusActive || (c.target.Role == organization.RoleOwner || c.role == organization.RoleOwner) && c.actor.Role != organization.RoleOwner) {
+		if op == organization.UpdateMember && (c.target.Version == 0 || c.target.Version == ^uint64(0) || !c.target.Role.Valid() || c.target.AuthorizationVersion == 0 || !c.role.Valid() || c.role == c.target.Role && selectedMemberRoles.Policy == "" || c.user.Status != identity.StatusActive || (c.target.Role == organization.RoleOwner || c.role == organization.RoleOwner) && c.actor.Role != organization.RoleOwner) {
 			return bad()
 		}
 		if op == organization.OwnerTransfer && (p.config.OwnerTransferPrimary == nil || c.actor.Role != organization.RoleOwner || c.actor.Version == ^uint64(0) || c.target.Version == 0 || c.target.Version == ^uint64(0) || !c.target.Role.Valid() || c.target.Role == organization.RoleOwner || c.target.AuthorizationVersion == 0 || c.role != organization.RoleMember || c.user.Status != identity.StatusActive || string(s.Binding.ActorID) == string(s.Binding.UserID)) {
@@ -588,6 +618,7 @@ func (p *Contributor) decode(command identity.Command) (nativeCommand, error) {
 	}
 	c.organizationFields = selectedFields
 	c.teamFields = selectedTeamFields
+	c.memberRoles = selectedMemberRoles
 	return c, nil
 }
 
