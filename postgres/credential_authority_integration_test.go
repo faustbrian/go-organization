@@ -208,3 +208,45 @@ func TestCredentialAuthorityMixedOldWritersCannotRewindEpoch(t *testing.T) {
 		t.Fatal("overflow partially changed owner", err)
 	}
 }
+
+type offsetClock time.Duration
+
+func (c offsetClock) Now() time.Time { return time.Now().Add(time.Duration(c)) }
+
+// An application clock that trails the database must still accept the
+// observations it requests: the repository stamps them with that clock.
+func TestCredentialAuthorityObservationUsesConfiguredClock(t *testing.T) {
+	f := newOrgFixture(t)
+	const tenant = "org-test-basic"
+	f.create(t, tenant)
+	installCredentialAuthority(t, f)
+	q := organization.CredentialAuthorityQuery{TenantID: tenant, OrganizationID: metadataOrganization}
+	for _, lag := range []time.Duration{100 * time.Millisecond, time.Hour} {
+		app := offsetClock(-lag)
+		repository, err := organizationpg.NewRepository(f.pool, organizationpg.Config{MaximumDuration: time.Second, Clock: app})
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := app.Now()
+		o, err := repository.ObserveCredentialAuthority(f.ctx, q)
+		after := app.Now()
+		if err != nil {
+			t.Fatal("observation with trailing application clock", lag, err)
+		}
+		if o.ReadStartedAt.Before(before) || o.VerifiedAt.After(after) || !o.ValidUntil.Equal(o.ReadStartedAt.Add(20*time.Second)) {
+			t.Fatal("observation not stamped by the application clock", lag, before, o.ReadStartedAt, o.VerifiedAt, after)
+		}
+		if err := o.Validate(q, app.Now()); err != nil {
+			t.Fatal("application clock refused its own observation", lag, err)
+		}
+	}
+	defaulted, err := organizationpg.NewRepository(f.pool, organizationpg.Config{MaximumDuration: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	o, err := defaulted.ObserveCredentialAuthority(f.ctx, q)
+	if err != nil || o.ReadStartedAt.Before(before) || o.VerifiedAt.After(time.Now()) || o.Validate(q, time.Now()) != nil {
+		t.Fatal("nil clock did not select the system clock", err)
+	}
+}

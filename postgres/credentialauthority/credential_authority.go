@@ -19,10 +19,10 @@ var _ organization.CredentialAuthorityReader = (*Repository)(nil)
 // epoch only when explicitly requested. These uncached storage facts grant no
 // authentication or permission. All failures return a zero projection.
 func (r *Repository) ObserveCredentialAuthority(ctx context.Context, q organization.CredentialAuthorityQuery) (organization.CredentialAuthorityObservation, error) {
-	if r == nil || r.pool == nil || ctx == nil || q.Validate() != nil {
+	if r == nil || r.pool == nil || r.clock == nil || ctx == nil || q.Validate() != nil {
 		return organization.CredentialAuthorityObservation{}, organization.ErrInvalidInput
 	}
-	start := time.Now().UTC()
+	start := r.clock.Now().UTC()
 	ctx, cancel := context.WithTimeout(ctx, r.maximum)
 	defer cancel()
 	o := organization.CredentialAuthorityObservation{TenantID: q.TenantID, OrganizationID: q.OrganizationID, ReadStartedAt: start, ValidUntil: start.Add(20 * time.Second)}
@@ -72,7 +72,7 @@ WHERE o.tenant_id=$1 AND o.organization_id=$2 AND m.user_id=$3 AND o.state='acti
 	if err := ctx.Err(); err != nil {
 		return organization.CredentialAuthorityObservation{}, err
 	}
-	o.VerifiedAt = time.Now().UTC()
+	o.VerifiedAt = r.clock.Now().UTC()
 	if err := o.Validate(q, o.VerifiedAt); err != nil {
 		return organization.CredentialAuthorityObservation{}, err
 	}
@@ -107,11 +107,11 @@ func (r *Repository) RequireProviderDeletionAuthority(ctx context.Context, w ker
 }
 
 func (r *Repository) requireCredentialAuthority(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, providerDeletion *identity.Command, o organization.CredentialAuthorityObservation) error {
-	if r == nil || r.pool == nil || ctx == nil || owner == nil {
+	if r == nil || r.pool == nil || r.clock == nil || ctx == nil || owner == nil {
 		return organization.ErrInvalidInput
 	}
 	q := organization.CredentialAuthorityQuery{TenantID: o.TenantID, OrganizationID: o.OrganizationID, ActorID: o.Actor.UserID}
-	if o.Validate(q, time.Now().UTC()) != nil {
+	if o.Validate(q, r.clock.Now().UTC()) != nil {
 		return identity.ForbiddenError{}
 	}
 	b, feature, lifecycle, err := w.FeatureScope(owner)

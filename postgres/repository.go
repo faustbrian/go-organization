@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/faustbrian/go-clock"
 	identity "github.com/faustbrian/go-identity"
 	kernel "github.com/faustbrian/go-identity/postgres"
 	migrations "github.com/faustbrian/go-migrations/v3"
@@ -20,8 +21,13 @@ import (
 )
 
 // Config borrows an already migrated PRIMARY pool with a positive read budget
-// no greater than five seconds. There are no defaults, caches or background jobs.
-type Config struct{ MaximumDuration time.Duration }
+// no greater than five seconds. Clock is the optional application clock for
+// credential-authority observations; nil selects the system clock. It must be
+// safe for concurrent use. There are no caches or background jobs.
+type Config struct {
+	MaximumDuration time.Duration
+	Clock           clock.Clock
+}
 
 // Repository supplies current uncached membership reads and delegates exact
 // target user reads to the existing identity owner. Pool shutdown stays caller-
@@ -46,7 +52,7 @@ func NewRepository(pool *database.Pool, c Config) (*Repository, error) {
 	if err != nil {
 		return nil, organization.ErrInvalidInput
 	}
-	credentials, err := credentialauthority.NewRepository(pool, c.MaximumDuration)
+	credentials, err := credentialauthority.NewRepositoryWithClock(pool, c.MaximumDuration, c.Clock)
 	if err != nil {
 		return nil, organization.ErrInvalidInput
 	}

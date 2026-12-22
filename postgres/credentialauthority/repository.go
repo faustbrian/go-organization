@@ -5,6 +5,7 @@ package credentialauthority
 import (
 	"time"
 
+	"github.com/faustbrian/go-clock"
 	organization "github.com/faustbrian/go-organization"
 	database "github.com/faustbrian/go-postgres"
 )
@@ -15,14 +16,27 @@ import (
 // retains ownership of pool shutdown.
 type Repository struct {
 	pool    *database.Pool
+	clock   clock.Clock
 	maximum time.Duration
 }
 
 // NewRepository requires a primary pool and a positive operation budget no
-// greater than five seconds. No defaults or caches are installed.
+// greater than five seconds. Observations use the system clock. No caches are
+// installed.
 func NewRepository(pool *database.Pool, maximum time.Duration) (*Repository, error) {
+	return NewRepositoryWithClock(pool, maximum, nil)
+}
+
+// NewRepositoryWithClock is NewRepository with the application clock that
+// timestamps observations and checks their freshness before the database
+// fence. A nil clock selects the system clock. The clock must be safe for
+// concurrent use. The database fence always uses database time.
+func NewRepositoryWithClock(pool *database.Pool, maximum time.Duration, now clock.Clock) (*Repository, error) {
 	if pool == nil || pool.Raw() == nil || maximum <= 0 || maximum > 5*time.Second {
 		return nil, organization.ErrInvalidInput
 	}
-	return &Repository{pool: pool, maximum: maximum}, nil
+	if now == nil {
+		now = clock.System{}
+	}
+	return &Repository{pool: pool, clock: now, maximum: maximum}, nil
 }
