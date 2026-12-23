@@ -231,6 +231,12 @@ type Config struct {
 	// OwnerTransferAudience explicitly selects the signed primary-proof audience.
 	// Empty disables ownership transfer; it is independent of session audience.
 	OwnerTransferAudience string
+	// MFAPassword also authenticates completed password/TOTP sessions for
+	// operations, beside single-factor password sessions. The native
+	// adapter must fence the session's factor in its protected Work; this
+	// read check alone grants nothing. OTP and recovery-code MFA sessions,
+	// organization-scoped and passkey sessions stay denied.
+	MFAPassword bool
 }
 
 // Service owns bounded authentication and pure policy/preparation, not durable
@@ -820,10 +826,20 @@ func (s *Service) authenticate(ctx context.Context, a Authentication) (session.G
 	}
 	authority, err := spec.Authority.Bindings()
 	// This deliberately supported first profile never strips unselected owners.
-	if err != nil || authority.Organization.Present || authority.Factor.Present || authority.Passkey.Present {
+	if err != nil || authority.Organization.Present || authority.Passkey.Present || authority.Factor.Present && !s.mfaPasswordSession(observed.Session, spec) {
 		return session.GetResult{}, "", ErrForbidden
 	}
 	return observed, spec.UserID, nil
+}
+
+// mfaPasswordSession reports a completed password/TOTP session when the
+// configuration selects that profile.
+func (s *Service) mfaPasswordSession(record session.Session, spec session.SessionSpec) bool {
+	if !s.config.MFAPassword || spec.Authentication.Proof.Method != "password" {
+		return false
+	}
+	factor, err := record.MFAAuthentication().Bindings()
+	return err == nil && factor.Method == "totp"
 }
 
 func (s *Service) authorize(ctx context.Context, actor identity.UserID, tenant identity.TenantID, org ID, orgVersion uint64, op Operation, correlation string) error {

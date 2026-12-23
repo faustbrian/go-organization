@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add `Config.MFAPassword`: the core Service then also authenticates
+  completed password/TOTP sessions for operations. The native adapter must
+  fence the session's factor in its protected Work. OTP and recovery-code
+  MFA sessions, organization-scoped and passkey sessions stay denied.
+
 - Add `PrepareUpdateMemberRolesAndTeams` and
   `MemberRolesUpdateOperationRequest.ReplaceTeams`/`TeamIDs`: a member role-set
   update that also replaces the member's complete set of up to 32 teams. It
