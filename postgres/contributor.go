@@ -43,6 +43,13 @@ type ContributorConfig struct {
 	// OwnerTransferPrimary explicitly enables the operation-bound password
 	// profile. Omission preserves the original operation set and command bytes.
 	OwnerTransferPrimary *passwordpg.ActionPrimarySource
+	// MFAPassword opts into completed password/TOTP sessions for every
+	// mutation admitted here: Work fences the session's original factor
+	// enrollment and generation beside the actor's password and policy.
+	// Single-factor password sessions stay admitted. It cannot be combined
+	// with active selection, active team, owner transfer or lifecycle, whose
+	// profiles remain single-factor. OTP and recovery-code sessions deny.
+	MFAPassword bool
 	// ActiveOrganization explicitly enables exact-session password/bearer
 	// selection through the session owner's effect. Install that owner's
 	// OrganizationSelectionMigrationSource and compose its selected reader
@@ -114,6 +121,9 @@ func NewContributor(repository *Repository, c ContributorConfig) (*Contributor, 
 		return nil, organization.ErrInvalidInput
 	}
 	if repository == nil || c.Session.MaximumDuration <= 0 || c.Session.MaximumDuration > 5*time.Second || c.Profile.Validate() != nil || c.Profile.AuthenticationMethod != "password" || c.Profile.CredentialKind != identity.CredentialPassword || c.Profile.CredentialOwner != "identity/password" || !scope(c.PolicyID) || c.PolicyVersion == 0 || c.MaximumMembers < 1 || c.MaximumMembers > 100000 || c.MaximumPerUser < 1 || c.MaximumPerUser > 1000 || c.MaximumPerTenant < 1 || c.MaximumPerTenant > 1000000 || len(c.LookupKeys) < 1 || len(c.LookupKeys) > 4 || c.Teams.Validate() != nil || c.Domains.Validate() != nil || c.DynamicRoles.Validate() != nil || c.DynamicRoles.TeamBindingsVersion != 0 && c.Teams.LifecycleVersion != 1 {
+		return nil, organization.ErrInvalidInput
+	}
+	if mfaPasswordProfileConflict(c) {
 		return nil, organization.ErrInvalidInput
 	}
 	if c.Lifecycle.Validate() != nil || c.Lifecycle.Version == 0 && (c.ArchivePrimary != nil || c.RestorePrimary != nil) || c.Lifecycle.Version == 1 && (!c.ArchivePrimary.Matches(string(organization.Archive), c.Lifecycle.ProofAudience) || !c.RestorePrimary.Matches(string(organization.Restore), c.Lifecycle.ProofAudience)) {
@@ -759,7 +769,7 @@ func (p *Contributor) admit(ctx context.Context, w kernel.Work, c nativeCommand,
 	}
 	b := c.spec.Binding
 	b.UserID = identity.UserID(b.ActorID)
-	d, credential, policy, e := sessionpg.OriginalSessionAdmission(p.config.Profile, c.original, b)
+	d, credential, policy, e := originalActorAdmission(p.config, c.original, b)
 	if e != nil {
 		return identity.ForbiddenError{}
 	}
@@ -775,6 +785,9 @@ func (p *Contributor) admit(ctx context.Context, w kernel.Work, c nativeCommand,
 		if _, e = w.RequireActiveActorCredential(ctx, p, credential); e != nil {
 			return e
 		}
+		if e = requireActorSessionFactor(ctx, w, p, c.original, identity.UserID(c.spec.Binding.ActorID)); e != nil {
+			return e
+		}
 	}
 	if !final && (c.operation == organization.AddMember || c.operation == organization.UpdateMember || c.operation == organization.AddTeamMember || c.operation == organization.RemoveTeamMember || c.operation == organization.OwnerTransfer || isRoleBindingMutation(c.operation) && c.teamRoleBinding.TeamID == "") {
 		// The existing identity owner fences the exact target; organization
@@ -785,6 +798,9 @@ func (p *Contributor) admit(ctx context.Context, w kernel.Work, c nativeCommand,
 	}
 	if !actorFirst {
 		if _, e = w.RequireActiveActorCredential(ctx, p, credential); e != nil {
+			return e
+		}
+		if e = requireActorSessionFactor(ctx, w, p, c.original, identity.UserID(c.spec.Binding.ActorID)); e != nil {
 			return e
 		}
 	}

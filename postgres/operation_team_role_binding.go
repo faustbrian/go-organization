@@ -9,7 +9,6 @@ import (
 	identity "github.com/faustbrian/go-identity"
 	kernel "github.com/faustbrian/go-identity/postgres"
 	"github.com/faustbrian/go-identity/session"
-	sessionpg "github.com/faustbrian/go-identity/session/postgres"
 	organization "github.com/faustbrian/go-organization"
 )
 
@@ -185,7 +184,7 @@ func (s *operationServiceState) teamRoleBindingRevokeAdmission(ctx context.Conte
 		return nil, organization.ErrForbidden
 	}
 	b := identity.CommandBinding{TenantID: r.Authentication.TenantID, ActorID: identity.ActorID(actor), ActorKind: authorization.SubjectUser, UserID: actor, OperationID: string(organization.RevokeDynamicRole), RecordID: string(r.OrganizationID), CorrelationID: r.CorrelationID}
-	if _, _, _, err := sessionpg.OriginalSessionAdmission(s.source.participant.config.Profile, observed.Session, b); err != nil {
+	if _, _, _, err := originalActorAdmission(s.source.participant.config, observed.Session, b); err != nil {
 		return nil, organization.ErrForbidden
 	}
 	view, err := s.source.participant.repository.Read(ctx, organization.Query{Operation: organization.Get, TenantID: r.Authentication.TenantID, ActorID: actor, OrganizationID: r.OrganizationID})

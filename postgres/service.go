@@ -62,6 +62,9 @@ func NewService(p *Contributor, c ServiceConfig) (*Service, error) {
 	if (c.Core.OwnerTransferAudience == "") != (p.config.OwnerTransferPrimary == nil) {
 		return nil, organization.ErrInvalidInput
 	}
+	if c.Core.MFAPassword != p.config.MFAPassword {
+		return nil, organization.ErrInvalidInput
+	}
 	if c.Core.Lifecycle != p.config.Lifecycle {
 		return nil, organization.ErrInvalidInput
 	}
@@ -431,7 +434,7 @@ func (s *Service) Recover(ctx context.Context, a organization.Authentication, r 
 	}
 	actorBinding := b
 	actorBinding.UserID = original.UserID
-	if _, _, _, e = sessionpg.OriginalSessionAdmission(s.participant.config.Profile, observed.Session, actorBinding); e != nil {
+	if _, _, _, e = originalActorAdmission(s.participant.config, observed.Session, actorBinding); e != nil {
 		return organization.StoreResult{}, organization.ErrForbidden
 	}
 	var admission organization.View
@@ -530,7 +533,7 @@ func (s *Service) revalidateRecovery(ctx context.Context, r *recoveryInput) erro
 	}
 	actorBinding := b
 	actorBinding.UserID = bound.UserID
-	if _, _, _, err = sessionpg.OriginalSessionAdmission(s.participant.config.Profile, current.Session, actorBinding); err != nil {
+	if _, _, _, err = originalActorAdmission(s.participant.config, current.Session, actorBinding); err != nil {
 		return organization.ErrForbidden
 	}
 	if r.leave != nil {

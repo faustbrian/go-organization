@@ -285,7 +285,7 @@ func (p *invitationPhase) admit(ctx context.Context, w kernel.Work, final bool) 
 	}
 	b := x.Binding
 	b.UserID = identity.UserID(b.ActorID)
-	d, credential, policy, err := sessionpg.OriginalSessionAdmission(p.service.actor.config.Profile, x.Session.Session, b)
+	d, credential, policy, err := originalActorAdmission(p.service.actor.config, x.Session.Session, b)
 	if err != nil {
 		return identity.ForbiddenError{}
 	}
@@ -293,6 +293,9 @@ func (p *invitationPhase) admit(ctx context.Context, w kernel.Work, final bool) 
 		return err
 	}
 	if _, err = w.RequireActiveActorCredential(ctx, p, credential); err != nil {
+		return err
+	}
+	if err = requireActorSessionFactor(ctx, w, p, x.Session.Session, identity.UserID(x.Binding.ActorID)); err != nil {
 		return err
 	}
 	if err = w.RequireActiveActorAuthorization(ctx, p, policy); err != nil {

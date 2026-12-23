@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Add `ContributorConfig.MFAPassword`: organization mutations, including
+  invitations, then admit completed password/TOTP sessions. Work fences the
+  session's original TOTP enrollment and factor generation beside the actor's
+  directory, password and policy, and single-factor password sessions stay
+  admitted. OTP and recovery-code MFA sessions deny. It cannot be combined
+  with active organization, active team, owner transfer or lifecycle.
+  `ServiceConfig.Core.MFAPassword` and the invitation service's
+  `Core.MFAPassword` must match it.
+
 - Add `ServiceConfig.LifecycleObservers`: each `LifecycleObserver` is told after
   an archive commits, outside its transaction, so a credential owner can retire
   that organization's credentials durably. An observer error never changes the

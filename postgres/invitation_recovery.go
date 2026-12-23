@@ -8,7 +8,6 @@ import (
 	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
 	"github.com/faustbrian/go-identity/session"
-	sessionpg "github.com/faustbrian/go-identity/session/postgres"
 	organization "github.com/faustbrian/go-organization"
 )
 
@@ -224,7 +223,7 @@ func (s *InvitationService) observeInvitationRecovery(ctx context.Context, a org
 		return session.GetResult{}, session.Credential{}, organization.ErrForbidden
 	}
 	actorBinding := identity.CommandBinding{TenantID: b.TenantID, UserID: b.UserID, ActorID: identity.ActorID(b.UserID), ActorKind: authorization.SubjectUser}
-	if _, _, _, err := sessionpg.OriginalSessionAdmission(s.actor.config.Profile, observed.Session, actorBinding); err != nil {
+	if _, _, _, err := originalActorAdmission(s.actor.config, observed.Session, actorBinding); err != nil {
 		return session.GetResult{}, session.Credential{}, organization.ErrForbidden
 	}
 	return observed, credential, nil

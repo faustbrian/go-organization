@@ -108,7 +108,7 @@ func NewInvitationService(repository *Repository, c InvitationServiceConfig) (*I
 			return nil, organization.ErrInvalidInput
 		}
 	}
-	if c.Core.PolicyID != c.Admission.PolicyID || c.Core.PolicyVersion != c.Admission.PolicyVersion || c.Core.MaximumMembers != c.Admission.MaximumMembers || c.Core.MaximumPerUser != c.Admission.MaximumPerUser || c.Core.MaximumPerTenant != c.Admission.MaximumPerTenant {
+	if c.Core.MFAPassword != c.Admission.MFAPassword || c.Core.PolicyID != c.Admission.PolicyID || c.Core.PolicyVersion != c.Admission.PolicyVersion || c.Core.MaximumMembers != c.Admission.MaximumMembers || c.Core.MaximumPerUser != c.Admission.MaximumPerUser || c.Core.MaximumPerTenant != c.Admission.MaximumPerTenant {
 		return nil, organization.ErrInvalidInput
 	}
 	actor, err := NewContributor(repository, c.Admission)

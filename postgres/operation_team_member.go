@@ -9,7 +9,6 @@ import (
 	identity "github.com/faustbrian/go-identity"
 	kernel "github.com/faustbrian/go-identity/postgres"
 	"github.com/faustbrian/go-identity/session"
-	sessionpg "github.com/faustbrian/go-identity/session/postgres"
 	organization "github.com/faustbrian/go-organization"
 )
 
@@ -208,7 +207,7 @@ func (s *operationServiceState) teamMemberRemovalAdmission(ctx context.Context, 
 	b := identity.CommandBinding{TenantID: r.Authentication.TenantID, ActorID: identity.ActorID(actor), ActorKind: authorization.SubjectUser, UserID: r.UserID, OperationID: string(organization.RemoveTeamMember), RecordID: string(r.OrganizationID), CorrelationID: r.CorrelationID}
 	actorBinding := b
 	actorBinding.UserID = actor
-	if _, _, _, err := sessionpg.OriginalSessionAdmission(s.source.participant.config.Profile, observed.Session, actorBinding); err != nil {
+	if _, _, _, err := originalActorAdmission(s.source.participant.config, observed.Session, actorBinding); err != nil {
 		return nil, organization.ErrForbidden
 	}
 	view, err := s.source.participant.repository.Read(ctx, organization.Query{Operation: organization.Get, TenantID: r.Authentication.TenantID, ActorID: actor, OrganizationID: r.OrganizationID})

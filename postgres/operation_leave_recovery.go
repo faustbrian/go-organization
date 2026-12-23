@@ -8,7 +8,6 @@ import (
 	authority "github.com/faustbrian/go-authorization/v3/postgres"
 	identity "github.com/faustbrian/go-identity"
 	"github.com/faustbrian/go-identity/session"
-	sessionpg "github.com/faustbrian/go-identity/session/postgres"
 	organization "github.com/faustbrian/go-organization"
 )
 
@@ -101,7 +100,7 @@ func (s *Service) recoverLeaveOperation(ctx context.Context, a organization.Auth
 	if err != nil || bound.UserID != b.UserID || bound.TenantID != b.TenantID {
 		return out, organization.ErrForbidden
 	}
-	if _, _, _, err = sessionpg.OriginalSessionAdmission(s.participant.config.Profile, observed.Session, b); err != nil {
+	if _, _, _, err = originalActorAdmission(s.participant.config, observed.Session, b); err != nil {
 		return out, organization.ErrForbidden
 	}
 	admitted, err := s.leaveRecoveryAdmission(ctx, b)
