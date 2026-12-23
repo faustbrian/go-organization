@@ -33,3 +33,30 @@ func TestNewRepositoryRejectsMissingPrimaryPool(t *testing.T) {
 		}
 	}
 }
+
+func TestCredentialEpochRejectsInvalidInputWithoutIO(t *testing.T) {
+	var unset *Repository
+	if e, err := unset.ObserveCredentialEpoch(context.Background(), "tenant", "org"); !errors.Is(err, organization.ErrInvalidInput) || e != (CredentialEpoch{}) {
+		t.Fatal("uninitialized repository observed an epoch", err)
+	}
+	if err := unset.RequireCredentialEpoch(context.Background(), kernel.Work{}, nil, CredentialEpoch{}); !errors.Is(err, organization.ErrInvalidInput) {
+		t.Fatal("uninitialized repository fenced an epoch", err)
+	}
+	for _, e := range []CredentialEpoch{
+		{},
+		{TenantID: "tenant", OrganizationID: "org", State: organization.LifecycleArchived, Version: 0, CredentialVersion: 2},
+		{TenantID: "tenant", OrganizationID: "org", State: organization.LifecycleArchived, Version: 3, CredentialVersion: 0},
+		{TenantID: "tenant", OrganizationID: "org", State: "frozen", Version: 3, CredentialVersion: 2},
+	} {
+		if e.valid() {
+			t.Fatal("invalid credential epoch accepted", e)
+		}
+	}
+	retired := CredentialEpoch{TenantID: "tenant", OrganizationID: "org", State: "deleted", Version: 3, CredentialVersion: 3}
+	if !retired.valid() || !retired.Retired() {
+		t.Fatal("deleted organization epoch rejected")
+	}
+	if (CredentialEpoch{State: organization.LifecycleActive}).Retired() {
+		t.Fatal("active organization reported retired")
+	}
+}

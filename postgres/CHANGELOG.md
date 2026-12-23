@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add `credentialauthority.Repository.ObserveCredentialEpoch` and
+  `RequireCredentialEpoch`: an organization's state and credential epoch in
+  any lifecycle state, with a same-Work FOR SHARE fence, so credential owners
+  can durably retire credentials of archived or deleted organizations.
+
 - Accept `MemberRolesUpdateOperationRequest.ReplaceTeams` in
   `OperationService.UpdateMemberRoles`: the member ends up in exactly the
   listed existing teams at its epoch, in the same original command.

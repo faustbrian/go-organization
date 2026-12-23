@@ -291,6 +291,16 @@ do not run policy callbacks under these retained locks. Existing human-only
 `Read` and selected-session authority remain separate and unchanged. This
 boundary is not API-key issuance, lifecycle orchestration or an HTTP endpoint.
 
+`credentialauthority.Repository.ObserveCredentialEpoch(ctx, tenant, org)`
+reads the organization's lifecycle state and credential epoch in any state,
+including archived and deleted, which the active-only observation above cannot
+see. Archive and deletion advance the epoch and restore never rewinds it, so a
+credential issued at an older epoch is unusable for good. A credential owner
+uses it to retire such credentials durably after an archive. Inside its own
+Work, `RequireCredentialEpoch(ctx, work, contributor, epoch)` holds the row FOR
+SHARE and rejects any changed state, version or epoch. Neither call grants
+authority or invokes policy; the consumer authorizes its own command.
+
 ## Exact-session active organization selection
 
 Opt in with `ContributorConfig.ActiveOrganization`. Compose the native session

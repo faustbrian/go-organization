@@ -16,6 +16,7 @@ import (
 	migrationpg "github.com/faustbrian/go-migrations/v3/postgres"
 	organization "github.com/faustbrian/go-organization"
 	organizationpg "github.com/faustbrian/go-organization/postgres"
+	"github.com/faustbrian/go-organization/postgres/credentialauthority"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -304,5 +305,41 @@ func TestCredentialAuthorityObservationRefusesClockLeadingDatabase(t *testing.T)
 	o, err := observe(app)
 	if err != nil || o.Validate(q, app.Now()) != nil {
 		t.Fatal("clock 100ms ahead of the database was refused", err)
+	}
+}
+
+// The credential epoch is observable in every lifecycle state: archive and
+// deletion advance it, restore keeps it, and a missing organization denies.
+// The active-only authority observation cannot see a retired organization.
+func TestCredentialEpochObservesEveryLifecycleState(t *testing.T) {
+	f := newOrgFixture(t)
+	f.create(t, "org-test-basic")
+	installCredentialAuthority(t, f)
+	repository, err := organizationpg.NewRepository(f.pool, organizationpg.Config{MaximumDuration: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	epochs := repository.CredentialAuthority()
+	tenant := identity.TenantID("org-test-basic")
+	for _, step := range []struct {
+		state   organization.LifecycleState
+		epoch   uint64
+		retired bool
+	}{{organization.LifecycleActive, 1, false}, {organization.LifecycleArchived, 2, true}, {organization.LifecycleActive, 2, false}, {"deleted", 3, true}} {
+		if step.epoch > 1 {
+			if _, err := f.pool.Raw().Exec(f.ctx, `UPDATE organization.organizations SET state=$3,version=version+1 WHERE tenant_id=$1 AND organization_id=$2`, string(tenant), string(metadataOrganization), string(step.state)); err != nil {
+				t.Fatal("lifecycle writer", err)
+			}
+		}
+		e, err := epochs.ObserveCredentialEpoch(f.ctx, tenant, metadataOrganization)
+		if err != nil || e.State != step.state || e.CredentialVersion != step.epoch || e.Retired() != step.retired || e.TenantID != tenant || e.OrganizationID != metadataOrganization || e.Version == 0 {
+			t.Fatalf("credential epoch in state %s: %+v err=%v", step.state, e, err)
+		}
+	}
+	if e, err := epochs.ObserveCredentialEpoch(f.ctx, tenant, "absent-organization"); !errors.Is(err, organization.ErrForbidden) || e != (credentialauthority.CredentialEpoch{}) {
+		t.Fatal("absent organization disclosed an epoch", err)
+	}
+	if e, err := epochs.ObserveCredentialEpoch(f.ctx, "other-tenant", metadataOrganization); !errors.Is(err, organization.ErrForbidden) || e != (credentialauthority.CredentialEpoch{}) {
+		t.Fatal("another tenant observed the organization's epoch", err)
 	}
 }
