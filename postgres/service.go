@@ -35,6 +35,9 @@ type ServiceConfig struct {
 	Risk                  *riskpg.Repository
 	Coordinator           *kernel.Coordinator
 	Registry              *kernel.ContributorRegistry
+	// LifecycleObservers are told after an archive commits. See
+	// LifecycleObserver; nil selects none.
+	LifecycleObservers []LifecycleObserver
 }
 
 // Service provides native public organization operations without application-
@@ -340,7 +343,11 @@ func (s *Service) Execute(ctx context.Context, p PreparedCommand) (organization.
 	if organization.Operation(p.state.binding.OperationID) == organization.TeamActiveSet {
 		return u.Execute(ctx, p.state.core)
 	}
-	return s.core.Execute(ctx, p.state.core, u)
+	result, err := s.core.Execute(ctx, p.state.core, u)
+	if err == nil && organization.Operation(p.state.binding.OperationID) == organization.Archive {
+		s.notifyRetired(ctx, p.state.binding.TenantID, result)
+	}
+	return result, err
 }
 
 func (s *Service) Get(ctx context.Context, r organization.ReadRequest) (organization.View, error) {

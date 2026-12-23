@@ -2071,3 +2071,15 @@ Root and adapter are independently releasable experimental modules. Public pins
 must refer to published commits; permanent local replacements are unsupported.
 See the [root API/exclusions](../README.md), [security](../docs/security.md) and
 [release notes](CHANGELOG.md).
+
+## Lifecycle observers
+
+`ServiceConfig.LifecycleObservers` lists observers that are told, after an
+organization archive commits, that credentials issued before it may be retired.
+Observers are best-effort only. Each runs outside the archive transaction once
+per committed result returned to a caller, including an exact retry, under its
+own deadline of `Core.MaximumDuration` and detached from the caller's
+cancellation; a panic is contained. Restore notifies nobody. An observer's
+error never changes the committed archive, and a crash between commit and the
+call skips it, so a durable consumer must run its own reconciliation sweep.
+Observers must be idempotent and honor cancellation.

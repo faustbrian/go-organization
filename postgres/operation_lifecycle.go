@@ -30,13 +30,17 @@ func (s *OperationService) lifecycle(ctx context.Context, r organization.Lifecyc
 		return organization.StoreResult{}, organization.ErrInvalidInput
 	}
 	state := s.state()
-	return state.keyedPrepared(ctx, r.Authentication, op, r.IdempotencyKey, lifecycleOperationFields(r, state.source.config.Core.Lifecycle), network, func(ctx context.Context, service *Service, id identity.CommandID) (PreparedCommand, error) {
+	result, err := state.keyedPrepared(ctx, r.Authentication, op, r.IdempotencyKey, lifecycleOperationFields(r, state.source.config.Core.Lifecycle), network, func(ctx context.Context, service *Service, id identity.CommandID) (PreparedCommand, error) {
 		request := organization.LifecycleRequest{Authentication: r.Authentication, CommandID: id, OrganizationID: r.OrganizationID, OrganizationVersion: r.OrganizationVersion, Reason: r.Reason, CorrelationID: r.CorrelationID, Proof: r.Proof}
 		if op == organization.Archive {
 			return service.PrepareArchive(ctx, request, network)
 		}
 		return service.PrepareRestore(ctx, request, network)
 	})
+	if err == nil && op == organization.Archive {
+		state.source.notifyRetired(ctx, r.Authentication.TenantID, result)
+	}
+	return result, err
 }
 
 // The complete public proof projection belongs to the request intent, not the

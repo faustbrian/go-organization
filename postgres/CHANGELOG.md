@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add `ServiceConfig.LifecycleObservers`: each `LifecycleObserver` is told after
+  an archive commits, outside its transaction, so a credential owner can retire
+  that organization's credentials durably. An observer error never changes the
+  committed archive; consumers must also reconcile, since a crash can skip it.
+
 - Add `credentialauthority.Repository.ObserveCredentialEpoch` and
   `RequireCredentialEpoch`: an organization's state and credential epoch in
   any lifecycle state, with a same-Work FOR SHARE fence, so credential owners
