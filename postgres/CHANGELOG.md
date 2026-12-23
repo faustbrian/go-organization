@@ -6,6 +6,9 @@
   an archive commits, outside its transaction, so a credential owner can retire
   that organization's credentials durably. An observer error never changes the
   committed archive; consumers must also reconcile, since a crash can skip it.
+  Observers run concurrently under one `Core.MaximumDuration` deadline and are
+  joined before the archive returns; they must honour cancellation. Keyed
+  archives notify once per call.
 
 - Add `credentialauthority.Repository.ObserveCredentialEpoch` and
   `RequireCredentialEpoch`: an organization's state and credential epoch in

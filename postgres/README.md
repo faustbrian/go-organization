@@ -2077,9 +2077,13 @@ See the [root API/exclusions](../README.md), [security](../docs/security.md) and
 `ServiceConfig.LifecycleObservers` lists observers that are told, after an
 organization archive commits, that credentials issued before it may be retired.
 Observers are best-effort only. Each runs outside the archive transaction once
-per committed result returned to a caller, including an exact retry, under its
-own deadline of `Core.MaximumDuration` and detached from the caller's
-cancellation; a panic is contained. Restore notifies nobody. An observer's
+per committed result returned to a caller, including an exact keyed retry. All
+observers run concurrently under one deadline of `Core.MaximumDuration`,
+detached from the caller's cancellation, and the archive returns once every
+observer has returned; no observer goroutine outlives the call. Observers must
+return promptly once their context is cancelled: this is a hard contract, and
+a non-cooperative observer delays the archive's response. A panic is
+contained. Restore notifies nobody. An observer's
 error never changes the committed archive, and a crash between commit and the
 call skips it, so a durable consumer must run its own reconciliation sweep.
 Observers must be idempotent and honor cancellation.

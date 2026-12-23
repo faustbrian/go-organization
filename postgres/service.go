@@ -332,7 +332,20 @@ func (s *Service) plan(c identity.Command, counters kernel.CommandCounterPlan, n
 // Execute attempts the exact prepared mutation once through the native scoped
 // UnitOfWork. A repeated identical command reuses the coordinator's receipt;
 // it never regenerates IDs, authority, counters, effects or credentials.
+//
+// A committed archive then notifies the lifecycle observers once.
 func (s *Service) Execute(ctx context.Context, p PreparedCommand) (organization.StoreResult, error) {
+	result, err := s.execute(ctx, p)
+	if err == nil && p.state != nil && organization.Operation(p.state.binding.OperationID) == organization.Archive {
+		s.notifyRetired(ctx, p.state.binding.TenantID, result)
+	}
+	return result, err
+}
+
+// execute runs a prepared command without notifying lifecycle observers. The
+// keyed OperationService path uses it and notifies once itself, for its first
+// run and its exact retries alike.
+func (s *Service) execute(ctx context.Context, p PreparedCommand) (organization.StoreResult, error) {
 	if s == nil || ctx == nil || p.state == nil || p.state.owner != s {
 		return organization.StoreResult{}, organization.ErrInvalidInput
 	}
@@ -343,11 +356,7 @@ func (s *Service) Execute(ctx context.Context, p PreparedCommand) (organization.
 	if organization.Operation(p.state.binding.OperationID) == organization.TeamActiveSet {
 		return u.Execute(ctx, p.state.core)
 	}
-	result, err := s.core.Execute(ctx, p.state.core, u)
-	if err == nil && organization.Operation(p.state.binding.OperationID) == organization.Archive {
-		s.notifyRetired(ctx, p.state.binding.TenantID, result)
-	}
-	return result, err
+	return s.core.Execute(ctx, p.state.core, u)
 }
 
 func (s *Service) Get(ctx context.Context, r organization.ReadRequest) (organization.View, error) {

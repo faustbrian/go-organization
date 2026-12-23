@@ -77,7 +77,8 @@ type OperationServiceConfig struct {
 
 // OperationService provides storage-neutral request signatures usable directly
 // by an optional HTTP integration. It owns no competing journal, session engine
-// or retry store and starts no goroutines. Matching keyed retries recover only
+// or retry store and starts no goroutines of its own; a committed archive's
+// lifecycle observers run, joined, as Service documents them. Matching keyed retries recover only
 // the exact original outcome; they never prepare or execute fresh authority.
 // Concurrent calls use isolated native participants. It borrows the source
 // Service and primary for its lifetime; no Close or background cleanup is owned.
@@ -350,7 +351,7 @@ func (s *operationServiceState) keyedForPrincipal(ctx context.Context, tenant id
 				return operationCorrelation(binding), err
 			}
 		}
-		return p.service.Execute(ctx, prepared)
+		return p.service.execute(ctx, prepared)
 	}
 	out, err = recoverOriginal(ctx, p.service, binding)
 	// Exact-session selection requires current disclosure authority even for

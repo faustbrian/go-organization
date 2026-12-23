@@ -37,6 +37,8 @@ func (s *OperationService) lifecycle(ctx context.Context, r organization.Lifecyc
 		}
 		return service.PrepareRestore(ctx, request, network)
 	})
+	// The keyed path executes without notifying, so a first run and an exact
+	// retry each notify the observers once, here.
 	if err == nil && op == organization.Archive {
 		state.source.notifyRetired(ctx, r.Authentication.TenantID, result)
 	}
