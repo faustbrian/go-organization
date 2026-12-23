@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	authentication "github.com/faustbrian/go-authentication/v3"
 	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
 	"github.com/faustbrian/go-identity/session"
@@ -16,7 +17,7 @@ import (
 // completed password session of the given MFA method through a core Service
 // whose Config selects MFAPassword or not. It exercises the core read check,
 // not native factor fencing.
-func mfaPasswordCoreFixture(t *testing.T, method string, selected bool) (*organization.Service, organization.ReadRequest, *policyOwner) {
+func mfaPasswordCoreFixture(t *testing.T, method string, selected bool, build ...func(session.SessionSpec, session.AuthoritySnapshotSpec, session.MFAAuthenticationSpec) (session.Session, error)) (*organization.Service, organization.ReadRequest, *policyOwner) {
 	t.Helper()
 	var observed *policyReader
 	_, authentication, clock, owner, policy := policyFixtureRepository(t, organization.TeamConfig{}, organization.DomainConfig{}, func(r *policyReader, owner *policyOwner) organization.Repository {
@@ -43,20 +44,30 @@ func mfaPasswordCoreFixture(t *testing.T, method string, selected bool) (*organi
 	if err != nil {
 		t.Fatal(err)
 	}
-	factor, err := session.NewMFAAuthentication(session.MFAAuthenticationSpec{
+	factorSpec := session.MFAAuthenticationSpec{
 		CommandID: "BAQEBAQEBAQEBAQEBAQEBA", PrimaryCommandID: identity.CommandID(spec.Authentication.Proof.ID),
 		ContinuationID: "BQUFBQUFBQUFBQUFBQUFBQ", ContinuationScopeDigest: [32]byte{1},
 		Method: method, FactorID: "BgYGBgYGBgYGBgYGBgYGBg", EnrollmentVersion: 1,
 		FactorAuthorityVersion: 1, ContinuationVersion: 1, Remember: remember,
 		VerifiedAt: spec.IssuedAt, ValidUntil: spec.Authentication.Proof.ExpiresAt,
-	})
+	}
+	if method == "recovery-code" {
+		factorSpec.RecoverySetID, factorSpec.RecoverySetVersion = "BwcHBwcHBwcHBwcHBwcHBw", 1
+	}
+	var record session.Session
+	if len(build) == 1 {
+		record, err = build[0](spec, vector, factorSpec)
+	} else {
+		var factor session.MFAAuthentication
+		factor, err = session.NewMFAAuthentication(factorSpec)
+		if err == nil {
+			record, err = session.NewSessionWithPasswordMFA(spec, factor)
+		}
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, err := session.NewSessionWithPasswordMFA(spec, factor)
-	if err != nil {
-		t.Fatal(err)
-	}
+	spec, _ = record.Bindings()
 	reader := &mfaOrganizationSessionReader{observation: observed.observation}
 	reader.observation.Session, reader.observation.Current = record, spec.Authority
 	key, err := session.NewDigestKey(1, make([]byte, 32))
@@ -89,5 +100,56 @@ func TestCoreServiceRefusesOTPSessionsEvenWhenSelected(t *testing.T) {
 	service, request, _ := mfaPasswordCoreFixture(t, "otp", true)
 	if _, err := service.Get(t.Context(), request); !errors.Is(err, organization.ErrForbidden) {
 		t.Fatal("an OTP-method MFA session authenticated", err)
+	}
+}
+
+func TestCoreServiceRefusesOtherSessionProfilesEvenWhenSelected(t *testing.T) {
+	for name, build := range map[string]func(session.SessionSpec, session.AuthoritySnapshotSpec, session.MFAAuthenticationSpec) (session.Session, error){
+		"recovery-code": func(spec session.SessionSpec, _ session.AuthoritySnapshotSpec, f session.MFAAuthenticationSpec) (session.Session, error) {
+			factor, err := session.NewMFAAuthentication(f)
+			if err != nil {
+				return session.Session{}, err
+			}
+			return session.NewSessionWithPasswordMFA(spec, factor)
+		},
+		// MFA records never carry an organization; the organization-scoped
+		// profile is a selected single-factor password session.
+		"organization-scoped": func(spec session.SessionSpec, v session.AuthoritySnapshotSpec, _ session.MFAAuthenticationSpec) (session.Session, error) {
+			v.Factor = session.OptionalAuthorityBinding{}
+			v.ActiveOrganizationID = "organization-a"
+			v.Organization = session.OptionalAuthorityBinding{Present: true, Binding: session.AuthorityBinding{ScopeKey: "organization", Version: 1}}
+			var err error
+			if spec.Authority, err = session.NewAuthoritySnapshot(v); err != nil {
+				return session.Session{}, err
+			}
+			spec.Authentication.Proof.Purpose = "session-issue"
+			return session.NewSession(spec)
+		},
+		"passkey": func(spec session.SessionSpec, v session.AuthoritySnapshotSpec, f session.MFAAuthenticationSpec) (session.Session, error) {
+			v.Passkey = session.OptionalAuthorityBinding{Present: true, Binding: session.AuthorityBinding{ScopeKey: "passkey", Version: 1}}
+			var err error
+			if spec.Authority, err = session.NewAuthoritySnapshot(v); err != nil {
+				return session.Session{}, err
+			}
+			spec.Authentication.Proof.Method = "passkey"
+			spec.Authentication.Proof.Assurance = authentication.AssurancePhishingResistant
+			spec.Authentication.Proof.Purpose = session.PasskeyMFAPrimaryPurpose
+			factor, err := session.NewMFAAuthentication(f)
+			if err != nil {
+				return session.Session{}, err
+			}
+			return session.NewSessionWithPasskeyMFA(spec, factor)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			method := "totp"
+			if name == "recovery-code" {
+				method = "recovery-code"
+			}
+			service, request, _ := mfaPasswordCoreFixture(t, method, true, build)
+			if _, err := service.Get(t.Context(), request); !errors.Is(err, organization.ErrForbidden) {
+				t.Fatal("another session profile authenticated", err)
+			}
+		})
 	}
 }
