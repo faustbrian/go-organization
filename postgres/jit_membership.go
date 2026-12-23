@@ -9,11 +9,13 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"time"
 
 	authority "github.com/faustbrian/go-authorization/v3/postgres"
 	identity "github.com/faustbrian/go-identity"
 	kernel "github.com/faustbrian/go-identity/postgres"
 	organization "github.com/faustbrian/go-organization"
+	"github.com/faustbrian/go-organization/postgres/internal/observationclock"
 )
 
 const providerJITMembershipField = "organization.sso-provider-jit-membership"
@@ -159,10 +161,14 @@ func (r *Repository) applyProviderJITMembership(ctx context.Context, w kernel.Wo
 	if err != nil {
 		return err
 	}
-	if input.Owner.Validate(query, now) != nil {
-		return identity.ForbiddenError{}
-	}
-	return nil
+	return judgeProviderJITOwnerAtDatabaseTime(input, now)
+}
+
+// judgeProviderJITOwnerAtDatabaseTime judges the owner observation, stamped
+// on the repository clock, against database time now.
+func judgeProviderJITOwnerAtDatabaseTime(input ProviderJITMembershipInput, now time.Time) error {
+	query := organization.CredentialAuthorityQuery{TenantID: input.Owner.TenantID, OrganizationID: input.Owner.OrganizationID}
+	return observationclock.ValidateAtDatabaseTime(input.Owner, query, now)
 }
 
 func matchesProviderJITCreatedUser(created identity.User, input ProviderJITMembershipInput) bool {
