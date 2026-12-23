@@ -34,7 +34,12 @@ explicitly rejected, and ordinary archive/restore/contributor paths are unchange
 No proof consumption, protected counter charge, delete journal, audit/outbox,
 organization transition, consumer acknowledgement or deletion closure occurs.
 
-## First missing admission prerequisite: organization hold authority
+## Organization hold authority
+
+The native hold state and its version-fenced owner now exist (`OrganizationHoldMigrationSource`,
+`NewOrganizationHoldService`). The requirements below remain the contract deletion admission must meet.
+
+### Original requirement
 
 The existing organization table and archive metadata have no organization legal
 hold projection. Identity's `users.legal_hold` selects a user, not an organization;

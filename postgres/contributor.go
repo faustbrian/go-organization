@@ -87,6 +87,7 @@ type Contributor struct {
 	// ciphertext. Ordinary native contributors preserve generic recovery.
 	operationRestore    func(context.Context, kernel.RequestKeyPreparationBinding, []byte) (identity.CommandBinding, error)
 	deletionPlanCustody bool
+	organizationHold    *organizationHoldInvocation
 	// Only an isolated natural-removal invocation selects optional exact-effect
 	// correlation. Ordinary explicit team commands keep their original INSERT.
 	naturalTeamRemove bool
@@ -205,6 +206,9 @@ func (p *Contributor) FeatureOperations() []identity.FeatureOperation {
 	if p != nil && p.deletionPlanCustody {
 		ops = append(ops, organization.Delete.Descriptor())
 	}
+	if p != nil && p.organizationHold != nil {
+		ops = append(ops, organization.OrganizationHoldOperation())
+	}
 	if p != nil && p.organizationFields != (organization.OrganizationFieldsProfile{}) {
 		ops = append(ops, organizationFieldsDescriptor(organization.Create), organizationFieldsDescriptor(organization.Update))
 	}
@@ -281,6 +285,7 @@ type nativeCommand struct {
 	organizationFields                      organization.OrganizationFieldsInput
 	teamFields                              organization.TeamFieldsInput
 	memberRoles                             organization.MemberRolesInput
+	hold                                    *organization.OrganizationHoldInput
 }
 
 func text(name, value string) identity.FeatureField {
@@ -394,6 +399,9 @@ func (p *Contributor) decode(command identity.Command) (nativeCommand, error) {
 	s, ok := command.Feature()
 	if !ok {
 		return bad()
+	}
+	if s.Operation == organization.OrganizationHoldOperation() {
+		return p.decodeOrganizationHold(command, s)
 	}
 	op := organization.Operation(s.Binding.OperationID)
 	// Original plan retention selects only the request-key codec. It must not
@@ -844,6 +852,11 @@ func (p *Contributor) CheckFeatureCommit(ctx context.Context, w kernel.Work, com
 	c, e := p.decode(command)
 	if e != nil {
 		return e
+	}
+	if c.hold != nil {
+		if e = p.checkOrganizationHold(ctx, w, c); e != nil {
+			return e
+		}
 	}
 	if c.operation == organization.ActiveSet {
 		if err := p.requireActiveOrganizationTarget(ctx, w, c); err != nil {

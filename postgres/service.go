@@ -353,6 +353,9 @@ func (s *Service) execute(ctx context.Context, p PreparedCommand) (organization.
 		return organization.StoreResult{}, organization.ErrInvalidInput
 	}
 	u := &unitOfWork{service: s, prepared: p.state}
+	if organizationHoldBinding(p.state.binding) {
+		return u.Execute(ctx, p.state.core)
+	}
 	if organization.Operation(p.state.binding.OperationID) == directoryOrganizationImport {
 		return s.executeDirectoryOrganizationImport(ctx, p.state, u)
 	}
@@ -438,10 +441,22 @@ func (s *Service) Recover(ctx context.Context, a organization.Authentication, r 
 		return organization.StoreResult{}, organization.ErrForbidden
 	}
 	var admission organization.View
+	var holdAdmission *organizationHoldRecovery
 	if op != organization.Create {
 		var view organization.View
 		var readErr error
-		if isLifecycleMutation(op) {
+		if organizationHoldBinding(b) {
+			if s.participant.organizationHold == nil {
+				return organization.StoreResult{}, organization.ErrForbidden
+			}
+			owner := s.participant.organizationHold.owner
+			current, err := owner.Get(bounded, organization.OrganizationHoldReadRequest{Authentication: a, OrganizationID: organization.ID(b.RecordID), CorrelationID: b.CorrelationID})
+			if err != nil {
+				return organization.StoreResult{}, err
+			}
+			holdAdmission = &organizationHoldRecovery{owner: owner, authentication: a, observation: current}
+			view = organization.View{Organization: current.Organization, Actor: current.Actor, OwnerCount: current.OwnerCount, LifecycleState: current.Lifecycle}
+		} else if isLifecycleMutation(op) {
 			view, readErr = s.core.GetLifecycle(bounded, organization.ReadRequest{Authentication: a, OrganizationID: organization.ID(b.RecordID), CorrelationID: b.CorrelationID})
 		} else if s.participant.operationRestore != nil && (op == organization.CreateTeam || op == organization.UpdateTeam || op == organization.DeleteTeam || op == organization.AddTeamMember || op == organization.RemoveTeamMember || isDynamicRoleCRUDOperation(op) || op == organization.AssignDynamicRole || op == organization.RevokeDynamicRole) || op == organization.RemoveTeamMember && s.participant.naturalTeamRemove || op == organization.DeleteTeam && s.participant.naturalTeamDelete || op == organization.DeleteDynamicRole && s.participant.naturalDynamicRoleDelete || op == organization.RevokeDynamicRole && s.participant.naturalRoleRevoke || op == organization.RevokeDynamicRole && s.participant.naturalTeamRoleRevoke {
 			// These opt-in team/role operations require their write action, not an unrelated
@@ -463,7 +478,7 @@ func (s *Service) Recover(ctx context.Context, a organization.Authentication, r 
 		}
 	}
 	caller := authorization.DecisionContext{PolicyRevision: authorization.Revision(s.config.Core.PolicyVersion), CorrelationID: b.CorrelationID, Request: authorization.Request{Subject: authorization.Subject{Kind: authorization.SubjectUser, ID: authorization.SubjectID(b.ActorID)}, Action: authorization.Action(b.OperationID), Resource: authorization.Resource{Type: "identity.user", ID: authorization.ResourceID(b.UserID)}, Tenant: authorization.TenantID(b.TenantID), Environment: authorization.Environment{Time: s.config.Core.Clock.Now()}}}
-	u := &unitOfWork{service: s, recovery: &recoveryInput{binding: b, caller: caller, observed: observed, credential: credential, organization: admission.Organization, member: admission.Actor}}
+	u := &unitOfWork{service: s, recovery: &recoveryInput{binding: b, caller: caller, observed: observed, credential: credential, organization: admission.Organization, member: admission.Actor, organizationHold: holdAdmission, lifecycle: holdAdmission != nil}}
 	return u.Recover(bounded, b.CommandID)
 }
 
@@ -501,14 +516,15 @@ func (s *Service) authorizeUpdateRecovery(ctx context.Context, b identity.Comman
 }
 
 type recoveryInput struct {
-	binding      identity.CommandBinding
-	caller       authorization.DecisionContext
-	observed     session.GetResult
-	credential   session.Credential
-	organization organization.Organization
-	member       organization.Member
-	leave        *leaveRecoveryAdmission
-	lifecycle    bool
+	binding          identity.CommandBinding
+	caller           authorization.DecisionContext
+	observed         session.GetResult
+	credential       session.Credential
+	organization     organization.Organization
+	member           organization.Member
+	leave            *leaveRecoveryAdmission
+	lifecycle        bool
+	organizationHold *organizationHoldRecovery
 }
 
 // Recovery policy callbacks are not authority leases. Re-read the submitted
@@ -516,6 +532,11 @@ type recoveryInput struct {
 // organization/member admission after callbacks, without recursively invoking
 // policy or renewing the original recovery observation's validity interval.
 func (s *Service) revalidateRecovery(ctx context.Context, r *recoveryInput) error {
+	if r.organizationHold != nil {
+		if err := r.organizationHold.check(ctx, r.binding.CorrelationID); err != nil {
+			return err
+		}
+	}
 	if r.observed.ValidateAt(s.config.Core.Clock.Now()) != nil {
 		return organization.ErrForbidden
 	}
@@ -589,6 +610,13 @@ func (u *unitOfWork) Execute(ctx context.Context, c organization.Command) (organ
 	s, p := u.service, u.prepared
 	reservation, receipt, e := s.config.Coordinator.ReserveCommand(ctx, p.binding, p.native, p.plan)
 	if e != nil || reservation == (kernel.Reservation{}) {
+		if organizationHoldBinding(p.binding) && e == nil && (receipt.Outcome == identity.CommitOutcomeCommitted || receipt.Outcome == identity.CommitOutcomeNotCommitted) {
+			bearer, ok := p.native.SessionToken()
+			if !ok {
+				return organization.StoreResult{}, organization.ErrForbidden
+			}
+			return s.Recover(ctx, organization.Authentication{TenantID: p.binding.TenantID, Bearer: bearer}, Recovery{Binding: p.binding})
+		}
 		if (receipt.Outcome == identity.CommitOutcomeCommitted || receipt.Outcome == identity.CommitOutcomeNotCommitted) && organization.Operation(p.binding.OperationID) == directoryOrganizationImport {
 			bearer, ok := p.native.SessionToken()
 			if !ok {
@@ -663,6 +691,9 @@ func mutationResult(b identity.CommandBinding, r identity.CommandResult) organiz
 }
 func unknown(b identity.CommandBinding) identity.CommandResult {
 	op := organization.Operation(b.OperationID).Descriptor()
+	if organizationHoldBinding(b) {
+		op = organization.OrganizationHoldOperation()
+	}
 	if b.SchemaID == organizationFieldsCommandSchema {
 		op = organizationFieldsDescriptor(organization.Operation(b.OperationID))
 	}

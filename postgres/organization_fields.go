@@ -30,6 +30,12 @@ func (p *Contributor) organizationCommandDescriptor(b identity.CommandBinding) i
 		}
 		return memberRolesDescriptor(op)
 	}
+	if b.SchemaID == organization.OrganizationHoldOperation().SchemaID {
+		if p == nil || p.organizationHold == nil || op != organization.Update {
+			return identity.FeatureOperation{}
+		}
+		return organization.OrganizationHoldOperation()
+	}
 	if b.SchemaID == teamFieldsCommandSchema {
 		if p == nil || p.teamFields == (organization.TeamFieldsProfile{}) {
 			return identity.FeatureOperation{}

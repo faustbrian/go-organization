@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Add native organization legal-hold state. `OrganizationHoldMigrationSource`
+  adds nullable `deletion_legal_hold` and `deletion_legal_hold_version` columns
+  without rewriting the table (existing rows read Unknown, never unheld), a
+  shape constraint validated separately, and a guard trigger that couples
+  every hold change to an organization version successor, refuses erasing a
+  held or Unknown organization, refuses TRUNCATE, and refuses an insert that
+  pre-initializes a hold. `Repository.ReadOrganizationHold` serves the
+  root `OrganizationHoldReader`. `NewOrganizationHoldService` is the Go-only
+  owner: `Change` initializes (unheld or held), places or releases a hold,
+  fenced by the organization and hold versions under the organization row
+  lock, with keyed idempotent receipts, audit and outbox. Deletion Work reads
+  the hold under the same lock.
+
 - Add `ContributorConfig.MFAPassword`: organization mutations, including
   invitations, then admit completed password/TOTP sessions. Work fences the
   session's original TOTP enrollment and factor generation beside the actor's

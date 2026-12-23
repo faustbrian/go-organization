@@ -94,6 +94,8 @@ func (p *Contributor) ApplyFeature(ctx context.Context, w kernel.Work, command i
 		}
 	} else if c.operation == organization.Create {
 		e = p.create(ctx, w, c)
+	} else if c.hold != nil {
+		e = p.mutateOrganizationHold(ctx, w, c)
 	} else if c.operation == organization.Update {
 		e = p.update(ctx, w, c)
 	} else if c.operation == organization.OwnerTransfer {

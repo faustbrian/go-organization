@@ -215,6 +215,7 @@ type operationInvocation struct {
 	prepareNative           func(context.Context, *Service, identity.CommandID) (PreparedCommand, error)
 	teamSelectionCSRF       *session.CSRFToken
 	deletionPlan            *deletionPlanInvocation
+	organizationHold        *organizationHoldInvocation
 }
 
 func (p *operationInvocation) feature() kernel.FeatureRegistration {
@@ -231,6 +232,9 @@ func (p *operationInvocation) feature() kernel.FeatureRegistration {
 	if p.op == organization.TeamActiveSet {
 		operation = session.TeamSelectionOperation()
 	}
+	if p.organizationHold != nil {
+		operation = organization.OrganizationHoldOperation()
+	}
 	return kernel.FeatureRegistration{Contributor: p.service.participant.Descriptor(), Operation: operation}
 }
 
@@ -242,6 +246,7 @@ func (s *operationServiceState) compose(p *operationInvocation) (*Service, error
 		}
 		actor.operationRestore = p.restoreInput
 		actor.teamSelectionCSRF = p.teamSelectionCSRF
+		actor.organizationHold = p.organizationHold
 		if p.deletionPlan != nil {
 			actor.deletionPlanCustody = true
 			actor.operationInput = p.deletionPlan.prepare
