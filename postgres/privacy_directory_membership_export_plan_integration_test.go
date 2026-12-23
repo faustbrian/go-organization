@@ -79,9 +79,9 @@ func TestPrivacyDirectoryMembershipExportActualBoundPlans(t *testing.T) {
 	}
 	config := organizationpg.PrivacyDirectoryMembershipExportConfig{MaximumOrganizations: 512, MaximumSourceKeysPerOrganization: 128, MaximumBytes: 256 << 10}
 	for _, selected := range []struct {
-		tenant, subject                      string
+		tenant, subject                    string
 		organizations, portableRows, roles int
-		unavailable                         bool
+		unavailable                        bool
 	}{
 		{"org-test-basic", "second", 3, 3, 3, false},
 		{"org-test-basic", "member", 320, 0, 0, true},
