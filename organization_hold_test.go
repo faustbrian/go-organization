@@ -44,7 +44,7 @@ func organizationHoldFixture(t *testing.T) (*organization.OrganizationHoldPrepar
 	core, auth, _, owner, _ := transferFixture(t)
 	owner.view.Organization.Active = false
 	record := organization.OrganizationHoldRecord{TenantID: auth.TenantID, OrganizationID: "org", OrganizationVersion: 7, State: organization.OrganizationHoldUnknown}
-	reader := &organizationHoldReader{snapshot: organization.OrganizationHoldObservation{Record: record, Organization: owner.view.Organization, Actor: owner.view.Actor, OwnerCount: owner.view.OwnerCount, Lifecycle: organization.LifecycleArchived}}
+	reader := &organizationHoldReader{snapshot: organization.OrganizationHoldObservation{Record: record, Organization: owner.view.Organization, Lifecycle: organization.LifecycleArchived}}
 	policy := &organizationHoldPolicy{allow: true}
 	profile := organization.OrganizationHoldProfile{Version: 1, TenantID: auth.TenantID, ActorID: "actor", AuthorityID: "selected-legal-authority", PolicyVersion: 1}
 	p, err := organization.NewOrganizationHoldPreparer(core, reader, organization.OrganizationHoldConfig{Profile: profile, Authorization: policy})
@@ -72,7 +72,7 @@ func TestOrganizationHoldRequiresExplicitAuthorityAndIsReadOnly(t *testing.T) {
 }
 
 func TestOrganizationHoldOrdinaryOwnerForeignStaleAndUnknownDenials(t *testing.T) {
-	for _, variant := range []string{"ordinary-owner-only", "foreign-tenant", "foreign-actor", "stale-org", "stale-hold", "unknown-place", "held-place", "released-during-policy"} {
+	for _, variant := range []string{"ordinary-owner-only", "foreign-tenant", "foreign-organization", "stale-org", "stale-hold", "unknown-place", "held-place", "released-during-policy"} {
 		t.Run(variant, func(t *testing.T) {
 			p, r, reader, policy, owner := organizationHoldFixture(t)
 			want := organization.ErrConflict
@@ -83,8 +83,8 @@ func TestOrganizationHoldOrdinaryOwnerForeignStaleAndUnknownDenials(t *testing.T
 			case "foreign-tenant":
 				reader.snapshot.Record.TenantID = "other"
 				want = organization.ErrForbidden
-			case "foreign-actor":
-				reader.snapshot.Actor.UserID = "other"
+			case "foreign-organization":
+				reader.snapshot.Organization.ID = "other"
 				want = organization.ErrForbidden
 			case "stale-org":
 				r.Expected.OrganizationVersion++
@@ -175,5 +175,19 @@ func TestOrganizationHoldCurrentReadUsesExactConfiguredAuthority(t *testing.T) {
 	policy.allow = false
 	if got, err := p.Get(t.Context(), organization.OrganizationHoldReadRequest{Authentication: r.Authentication, OrganizationID: r.Expected.OrganizationID, CorrelationID: r.CorrelationID}); !errors.Is(err, organization.ErrForbidden) || got != (organization.OrganizationHoldObservation{}) {
 		t.Fatal("ordinary owner read protected hold state", err)
+	}
+}
+
+// The configured privacy administrator needs no organization membership, and
+// the organization's ordinary owner/update policy is never consulted.
+func TestOrganizationHoldPrivacyAdministratorNeedsNoMembership(t *testing.T) {
+	p, request, _, policy, owner := organizationHoldFixture(t)
+	owner.view.Actor = organization.Member{}
+	owner.view.OwnerCount = 0
+	if _, err := p.Prepare(t.Context(), request); err != nil {
+		t.Fatal("a non-member privacy administrator could not prepare a hold change", err)
+	}
+	if policy.calls != 2 || policy.last.Request.Resource.Type != "organization.legal-hold" {
+		t.Fatal("the hold decision did not come from the legal-hold policy alone", policy.calls)
 	}
 }

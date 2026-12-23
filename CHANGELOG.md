@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Organization legal holds are controlled by a configured membership-free,
+  tenant-bound privacy administrator (`OrganizationHoldProfile.ActorID`). The
+  hold read and preparation no longer require that actor to be a current
+  owner or consult the ordinary organization update policy. Rotating the
+  actor stops the previous administrator recovering its own earlier hold
+  receipts (fail-closed, intended). `OrganizationHoldObservation` and
+  `OrganizationHoldInput` drop their `Actor` and `OwnerCount` fields. v1 names
+  a privacy-administrator authority for legal holds, never the organization's
+  owners.
+
 - Add `Config.MFAPassword`: the core Service then also authenticates
   completed password/TOTP sessions for operations. The native adapter must
   fence the session's factor in its protected Work. OTP and recovery-code

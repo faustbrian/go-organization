@@ -7,10 +7,14 @@ registry. The existing organization persistence owner remains authoritative.
 Trusted composition must configure all of the following: the exact tenant,
 authoritative human actor, immutable authority-profile ID, current existing
 policy revision and an explicit borrowed `authorization.Service` for resource
-`organization.legal-hold`. The actor must also be the authenticated current
-organization owner and pass the existing ordinary organization update policy.
-That ordinary owner/update grant alone never substitutes for the legal-hold
-resource decision. Missing authority policy is invalid. The legal-hold decision
+`organization.legal-hold`. The actor is the configured privacy administrator,
+a membership-free, tenant-bound privacy administrator: v1 names
+a privacy-administrator authority for legal holds, never the organization's
+owners, so owners can neither place, release nor block a hold. No ordinary
+organization owner/update grant is consulted or substitutes for the
+legal-hold resource decision. Rotating the configured actor stops the previous
+administrator recovering its own earlier hold receipts, because recovery
+requires the currently configured actor; this is fail-closed and intended. Missing authority policy is invalid. The legal-hold decision
 binds the exact organization, transition, hold/organization versions and trusted
 authority ID under the same existing policy-revision/epoch ownership contract.
 
@@ -26,11 +30,10 @@ deletion plan, even when the final boolean state again looks unheld.
 
 `NewOrganizationHoldPreparer` borrows the existing Service and native hold read
 port. `Get` discloses current hold state only to the same explicitly configured
-authoritative actor under both current owner/update and legal-hold resource
-policies; the legal policy receives the explicit `read` purpose. Unknown may be
+authoritative actor under the legal-hold resource policy; the legal policy receives the explicit `read` purpose. Unknown may be
 read for selected enrollment, never inferred unheld. `Prepare` authenticates,
-reads current owner/organization/hold state,
-checks both policy owners, reauthenticates and rechecks the exact observation
+reads current organization/hold state,
+checks the legal-hold policy, reauthenticates and rechecks the exact observation
 without mutating, consuming proofs or publishing effects. It returns a distinct
 read-only intent with the original session validity bound; ordinary Execute
 cannot consume it. This is not a permission token or hold-change receipt.

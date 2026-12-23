@@ -111,9 +111,13 @@ func OrganizationHoldOperation() identity.FeatureOperation {
 	return d
 }
 
-// OrganizationHoldProfile is trusted composition, not request data. ActorID
-// must be the configured authoritative human and current organization owner.
-// PolicyVersion is the existing organization's current policy revision.
+// OrganizationHoldProfile is trusted composition, not request data. ActorID is
+// the configured membership-free, tenant-bound privacy administrator, so the
+// organization's own owners cannot place, release or block its legal hold.
+// Rotating ActorID stops the previous administrator recovering its own earlier
+// hold receipts: recovery requires the currently configured actor (fail-closed,
+// intended). PolicyVersion is the existing
+// organization's current policy revision.
 type OrganizationHoldProfile struct {
 	Version       uint64
 	TenantID      identity.TenantID
@@ -138,8 +142,6 @@ type OrganizationHoldQuery struct {
 type OrganizationHoldObservation struct {
 	Record       OrganizationHoldRecord
 	Organization Organization
-	Actor        Member
-	OwnerCount   uint64
 	Lifecycle    LifecycleState
 }
 
@@ -169,7 +171,6 @@ type OrganizationHoldInput struct {
 	Profile        OrganizationHoldProfile
 	Before, After  OrganizationHoldRecord
 	Organization   Organization
-	Actor          Member
 	Lifecycle      LifecycleState
 	Session        session.GetResult
 	Authentication Authentication
@@ -237,9 +238,6 @@ func (p *OrganizationHoldPreparer) Get(ctx context.Context, r OrganizationHoldRe
 	q := OrganizationHoldQuery{TenantID: profile.TenantID, OrganizationID: r.OrganizationID, ActorID: actor}
 	first, err := p.observe(bounded, q)
 	if err != nil {
-		return out, err
-	}
-	if err = s.authorize(bounded, actor, q.TenantID, q.OrganizationID, first.Organization.Version, Update, r.CorrelationID); err != nil {
 		return out, err
 	}
 	policy := OrganizationHoldRequest{Expected: first.Record, CorrelationID: r.CorrelationID}
@@ -311,9 +309,6 @@ func (p *OrganizationHoldPreparer) Prepare(ctx context.Context, r OrganizationHo
 	if err != nil {
 		return out, err
 	}
-	if err = s.authorize(bounded, actor, q.TenantID, q.OrganizationID, first.Organization.Version, Update, r.CorrelationID); err != nil {
-		return out, err
-	}
 	if err = p.authorize(bounded, r); err != nil {
 		return out, err
 	}
@@ -352,7 +347,7 @@ func (p *OrganizationHoldPreparer) Prepare(ctx context.Context, r OrganizationHo
 	if binding.ValidateFor(op) != nil {
 		return out, ErrInvalidInput
 	}
-	return OrganizationHoldPreparation{input: &OrganizationHoldInput{Binding: binding, Profile: profile, Before: first.Record, After: after, Organization: first.Organization, Actor: first.Actor, Lifecycle: first.Lifecycle, Session: original, Authentication: r.Authentication, Change: r.Change, Reason: r.Reason, ValidUntil: until}}, nil
+	return OrganizationHoldPreparation{input: &OrganizationHoldInput{Binding: binding, Profile: profile, Before: first.Record, After: after, Organization: first.Organization, Lifecycle: first.Lifecycle, Session: original, Authentication: r.Authentication, Change: r.Change, Reason: r.Reason, ValidUntil: until}}, nil
 }
 
 func (p *OrganizationHoldPreparer) read(ctx context.Context, q OrganizationHoldQuery, expected OrganizationHoldRecord) (OrganizationHoldObservation, error) {
@@ -371,8 +366,9 @@ func (p *OrganizationHoldPreparer) observe(ctx context.Context, q OrganizationHo
 	if err != nil {
 		return OrganizationHoldObservation{}, publicError(ctx, err)
 	}
-	view := View{Organization: v.Organization, Actor: v.Actor, OwnerCount: v.OwnerCount, LifecycleState: v.Lifecycle}
-	if !validLifecycleOwner(view, Query{TenantID: q.TenantID, OrganizationID: q.OrganizationID, ActorID: q.ActorID}) || v.Record.TenantID != q.TenantID || v.Record.OrganizationID != q.OrganizationID {
+	o := v.Organization
+	known := v.Lifecycle == LifecycleActive && o.Active || v.Lifecycle == LifecycleArchived && !o.Active
+	if o.ID != q.OrganizationID || o.TenantID != q.TenantID || o.Version == 0 || !known || v.Record.TenantID != q.TenantID || v.Record.OrganizationID != q.OrganizationID {
 		return OrganizationHoldObservation{}, ErrForbidden
 	}
 	if v.Record.Validate() != nil || v.Record.OrganizationVersion != v.Organization.Version {
