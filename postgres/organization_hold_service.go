@@ -69,8 +69,11 @@ func (s *OrganizationHoldService) Change(ctx context.Context, r OrganizationHold
 	fields := []identity.FeatureField{text("id", string(r.Expected.OrganizationID)), number("version", r.Expected.OrganizationVersion), number("hold-version", r.Expected.Version), number("hold-state", uint64(r.Expected.State)), number("hold-change", uint64(r.Change)), text("hold-reason", r.Reason), text("hold-authority", profile.AuthorityID), text("hold-actor", string(profile.ActorID)), number("hold-profile", profile.Version), number("hold-policy", profile.PolicyVersion)}
 	result, err := s.operations.keyedForPrincipal(ctx, r.Authentication.TenantID, r.IdempotencyKey, fields, network, p,
 		func(ctx context.Context) (identity.UserID, error) {
-			current, err := s.Get(ctx, organization.OrganizationHoldReadRequest{Authentication: r.Authentication, OrganizationID: r.Expected.OrganizationID, CorrelationID: r.CorrelationID})
-			return current.Actor.UserID, err
+			_, err := s.Get(ctx, organization.OrganizationHoldReadRequest{Authentication: r.Authentication, OrganizationID: r.Expected.OrganizationID, CorrelationID: r.CorrelationID})
+			if err != nil {
+				return "", err
+			}
+			return s.config.Profile.ActorID, nil
 		},
 		func(ctx context.Context, service *Service, binding identity.CommandBinding) (organization.StoreResult, error) {
 			return service.Recover(ctx, r.Authentication, Recovery{Binding: binding})
@@ -117,7 +120,7 @@ func (h *organizationHoldInvocation) prepare(ctx context.Context, service *Servi
 	if err != nil {
 		return PreparedCommand{}, organization.ErrForbidden
 	}
-	fields = append(fields, text("id", string(in.Before.OrganizationID)), number("version", in.Before.OrganizationVersion), number("hold-version", in.Before.Version), number("hold-state", uint64(in.Before.State)), number("hold-next-version", in.After.Version), number("hold-next-state", uint64(in.After.State)), number("hold-change", uint64(in.Change)), text("hold-reason", in.Reason), text("hold-authority", in.Profile.AuthorityID), number("hold-profile", in.Profile.Version), number("hold-policy", in.Profile.PolicyVersion), text("hold-until", in.ValidUntil.UTC().Format(time.RFC3339Nano)), number("actor-version", in.Actor.Version), number("actor-authorization", in.Actor.AuthorizationVersion), text("lifecycle-state", string(in.Lifecycle)))
+	fields = append(fields, text("id", string(in.Before.OrganizationID)), number("version", in.Before.OrganizationVersion), number("hold-version", in.Before.Version), number("hold-state", uint64(in.Before.State)), number("hold-next-version", in.After.Version), number("hold-next-state", uint64(in.After.State)), number("hold-change", uint64(in.Change)), text("hold-reason", in.Reason), text("hold-authority", in.Profile.AuthorityID), number("hold-profile", in.Profile.Version), number("hold-policy", in.Profile.PolicyVersion), text("hold-until", in.ValidUntil.UTC().Format(time.RFC3339Nano)), text("lifecycle-state", string(in.Lifecycle)))
 	native, err := identity.NewFeatureSessionCommand(identity.FeatureCommandSpec{Binding: in.Binding, Operation: organization.OrganizationHoldOperation(), Fields: fields}, in.Authentication.Bearer)
 	if err != nil {
 		return PreparedCommand{}, organization.ErrInvalidInput
@@ -145,10 +148,10 @@ func (p *Contributor) decodeOrganizationHold(command identity.Command, spec iden
 	}
 	in := h.input
 	next, err := in.Before.Next(in.Change)
-	if err != nil || next != in.After || in.Profile != h.owner.config.Profile || in.Profile.TenantID != in.Binding.TenantID || in.Profile.ActorID != in.Binding.UserID || in.Binding.ActorID != identity.ActorID(in.Profile.ActorID) || in.Binding != spec.Binding || spec.Operation != organization.OrganizationHoldOperation() || in.Binding.PolicyID != p.config.PolicyID || in.Binding.PolicyVersion != p.config.PolicyVersion || in.Actor.Role != organization.RoleOwner || !in.Actor.Active || in.Before.OrganizationVersion != in.Organization.Version {
+	if err != nil || next != in.After || in.Profile != h.owner.config.Profile || in.Profile.TenantID != in.Binding.TenantID || in.Profile.ActorID != in.Binding.UserID || in.Binding.ActorID != identity.ActorID(in.Profile.ActorID) || in.Binding != spec.Binding || spec.Operation != organization.OrganizationHoldOperation() || in.Binding.PolicyID != p.config.PolicyID || in.Binding.PolicyVersion != p.config.PolicyVersion || in.Before.OrganizationVersion != in.Organization.Version {
 		return nativeCommand{}, organization.ErrForbidden
 	}
-	return nativeCommand{spec: spec, operation: organization.Update, org: in.Organization, actor: in.Actor, original: in.Session.Session, until: in.ValidUntil, hold: in}, nil
+	return nativeCommand{spec: spec, operation: organization.Update, org: in.Organization, original: in.Session.Session, until: in.ValidUntil, hold: in}, nil
 }
 
 func organizationHoldBinding(b identity.CommandBinding) bool {

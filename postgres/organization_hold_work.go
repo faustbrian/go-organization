@@ -4,30 +4,19 @@ import (
 	"context"
 	"strconv"
 
-	authority "github.com/faustbrian/go-authorization/v3/postgres"
 	identity "github.com/faustbrian/go-identity"
 	kernel "github.com/faustbrian/go-identity/postgres"
 	organization "github.com/faustbrian/go-organization"
 )
 
-func (p *Contributor) requireOrganizationHoldActor(ctx context.Context, w kernel.Work, c nativeCommand) error {
+// requireOrganizationHoldActor binds the command to the configured privacy
+// administrator. That actor needs no organization membership; the shared
+// admission already fenced its directory, password, authorization and
+// session in this Work.
+func (p *Contributor) requireOrganizationHoldActor(c nativeCommand) error {
 	in := c.hold
 	if in == nil || p.organizationHold == nil || in.Profile != p.organizationHold.owner.config.Profile || in.Profile.ActorID != c.spec.Binding.UserID || in.Profile.TenantID != c.spec.Binding.TenantID {
 		return identity.ForbiddenError{}
-	}
-	actor, err := readMember(ctx, w, c.spec.Binding.TenantID, c.org.ID, c.spec.Binding.UserID)
-	if err != nil {
-		return err
-	}
-	if actor != in.Actor || actor.Role != organization.RoleOwner || !actor.Active {
-		return identity.ForbiddenError{}
-	}
-	scope, err := OrganizationAuthorityScope(c.spec.Binding.TenantID, c.org.ID, actor.UserID)
-	if err != nil {
-		return err
-	}
-	if err = authority.RequireAuthority(ctx, w, scope, actor.AuthorizationVersion, p.config.Session.MaximumDuration); err != nil {
-		return authorityError(err)
 	}
 	return nil
 }
@@ -77,7 +66,7 @@ func (p *Contributor) mutateOrganizationHold(ctx context.Context, w kernel.Work,
 	if current != c.hold.Before {
 		return identity.ConflictError{}
 	}
-	if err = p.requireOrganizationHoldActor(ctx, w, c); err != nil {
+	if err = p.requireOrganizationHoldActor(c); err != nil {
 		return err
 	}
 	in := c.hold
@@ -99,7 +88,7 @@ func (p *Contributor) checkOrganizationHold(ctx context.Context, w kernel.Work, 
 	if current != c.hold.After {
 		return identity.ConflictError{}
 	}
-	return p.requireOrganizationHoldActor(ctx, w, c)
+	return p.requireOrganizationHoldActor(c)
 }
 
 // Reuse the original organization row and tenant serialization. No nullable

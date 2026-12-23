@@ -18,24 +18,14 @@ func (r *Repository) ReadOrganizationHold(ctx context.Context, q organization.Or
 	bounded, cancel := context.WithTimeout(ctx, r.maximum)
 	defer cancel()
 	var out organization.OrganizationHoldObservation
-	var version, owners, actorVersion, authorityVersion, holdVersion, holdState string
-	err := r.pool.Raw().QueryRow(bounded, organizationHoldReadSQL, string(q.TenantID), string(q.OrganizationID), string(q.ActorID)).Scan(&out.Organization.Slug, &out.Organization.Name, &version, &owners, &out.Lifecycle, &out.Actor.Role, &actorVersion, &authorityVersion, &holdState, &holdVersion)
+	var version, holdVersion, holdState string
+	err := r.pool.Raw().QueryRow(bounded, organizationHoldReadSQL, string(q.TenantID), string(q.OrganizationID)).Scan(&out.Organization.Slug, &out.Organization.Name, &version, &out.Lifecycle, &holdState, &holdVersion)
 	if err != nil {
 		return organization.OrganizationHoldObservation{}, storageError(bounded, err)
 	}
 	out.Organization.ID, out.Organization.TenantID = q.OrganizationID, q.TenantID
 	out.Organization.Active = out.Lifecycle == organization.LifecycleActive
-	out.Actor.TenantID, out.Actor.OrganizationID, out.Actor.UserID, out.Actor.Active = q.TenantID, q.OrganizationID, q.ActorID, true
 	if out.Organization.Version, err = positive(version); err != nil {
-		return organization.OrganizationHoldObservation{}, err
-	}
-	if out.OwnerCount, err = positive(owners); err != nil {
-		return organization.OrganizationHoldObservation{}, err
-	}
-	if out.Actor.Version, err = positive(actorVersion); err != nil {
-		return organization.OrganizationHoldObservation{}, err
-	}
-	if out.Actor.AuthorizationVersion, err = positive(authorityVersion); err != nil {
 		return organization.OrganizationHoldObservation{}, err
 	}
 	record, err := organizationHoldRecord(q.TenantID, q.OrganizationID, out.Organization.Version, holdState, holdVersion)
@@ -68,10 +58,12 @@ func organizationHoldRecord(tenant identity.TenantID, org organization.ID, versi
 	return record, nil
 }
 
-const organizationHoldReadSQL = `SELECT o.slug,o.name,o.version::text,o.owner_count::text,o.state,a.role,a.version::text,a.authorization_version::text,
+// The privacy administrator is membership-free and tenant-bound: no membership join. The query
+// reads only the organization row and its hold state.
+const organizationHoldReadSQL = `SELECT o.slug,o.name,o.version::text,o.state,
  CASE WHEN o.deletion_legal_hold IS NULL AND o.deletion_legal_hold_version IS NULL THEN 'unknown'
   WHEN o.deletion_legal_hold IS TRUE AND o.deletion_legal_hold_version IS NOT NULL THEN 'held'
   WHEN o.deletion_legal_hold IS FALSE AND o.deletion_legal_hold_version IS NOT NULL THEN 'unheld' ELSE 'invalid' END,
  coalesce(o.deletion_legal_hold_version::text,'0')
-FROM organization.organizations o JOIN organization.memberships a USING(tenant_id,organization_id)
-WHERE o.tenant_id=$1 AND o.organization_id=$2 AND a.user_id=$3 AND o.state IN('active','archived') AND a.state='active' AND a.role='owner'`
+FROM organization.organizations o
+WHERE o.tenant_id=$1 AND o.organization_id=$2 AND o.state IN('active','archived')`

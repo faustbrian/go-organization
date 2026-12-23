@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Organization legal-hold reads and changes no longer join or fence
+  organization membership: the configured privacy administrator is
+  membership-free and tenant-bound, so an organization's own owners cannot
+  place, release or block its hold. Hold recovery is authorized by the
+  legal-hold policy alone and requires the currently configured actor, so
+  rotating it stops the previous administrator recovering its own earlier
+  receipts (fail-closed, intended).
+
 - Add native organization legal-hold state. `OrganizationHoldMigrationSource`
   adds nullable `deletion_legal_hold` and `deletion_legal_hold_version` columns
   without rewriting the table (existing rows read Unknown, never unheld), a

@@ -53,7 +53,7 @@ func TestOrganizationHoldOriginalOpaqueCommandCannotBeReconstructed(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := organization.OrganizationHoldInput{Binding: binding, Profile: profile, Before: before, After: after, Change: organization.OrganizationHoldInitializeUnheld, Organization: organization.Organization{ID: "org", TenantID: "tenant", Version: 7}, Actor: organization.Member{Role: organization.RoleOwner, Active: true}}
+	in := organization.OrganizationHoldInput{Binding: binding, Profile: profile, Before: before, After: after, Change: organization.OrganizationHoldInitializeUnheld, Organization: organization.Organization{ID: "org", TenantID: "tenant", Version: 7}}
 	owner := &Contributor{repository: new(Repository), config: ContributorConfig{PolicyID: "policy", PolicyVersion: 1}, organizationHold: &organizationHoldInvocation{owner: &OrganizationHoldService{config: organization.OrganizationHoldConfig{Profile: profile}}, input: &in, command: original}}
 	if _, err := owner.decode(original); err != nil {
 		t.Fatal("private original frame rejected", err)

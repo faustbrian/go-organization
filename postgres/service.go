@@ -455,7 +455,7 @@ func (s *Service) Recover(ctx context.Context, a organization.Authentication, r 
 				return organization.StoreResult{}, err
 			}
 			holdAdmission = &organizationHoldRecovery{owner: owner, authentication: a, observation: current}
-			view = organization.View{Organization: current.Organization, Actor: current.Actor, OwnerCount: current.OwnerCount, LifecycleState: current.Lifecycle}
+			view = organization.View{Organization: current.Organization, LifecycleState: current.Lifecycle}
 		} else if isLifecycleMutation(op) {
 			view, readErr = s.core.GetLifecycle(bounded, organization.ReadRequest{Authentication: a, OrganizationID: organization.ID(b.RecordID), CorrelationID: b.CorrelationID})
 		} else if s.participant.operationRestore != nil && (op == organization.CreateTeam || op == organization.UpdateTeam || op == organization.DeleteTeam || op == organization.AddTeamMember || op == organization.RemoveTeamMember || isDynamicRoleCRUDOperation(op) || op == organization.AssignDynamicRole || op == organization.RevokeDynamicRole) || op == organization.RemoveTeamMember && s.participant.naturalTeamRemove || op == organization.DeleteTeam && s.participant.naturalTeamDelete || op == organization.DeleteDynamicRole && s.participant.naturalDynamicRoleDelete || op == organization.RevokeDynamicRole && s.participant.naturalRoleRevoke || op == organization.RevokeDynamicRole && s.participant.naturalTeamRoleRevoke {
@@ -471,7 +471,9 @@ func (s *Service) Recover(ctx context.Context, a organization.Authentication, r 
 			return organization.StoreResult{}, readErr
 		}
 		admission = view
-		if op == organization.Update || op == organization.UpdateMember || op == organization.OwnerTransfer || isTeamMutation(op) || isDomainMutation(op) || isDynamicRoleMutation(op) || isLifecycleMutation(op) {
+		// A hold command's recovery was authorized by the legal-hold policy in
+		// owner.Get above; its privacy administrator holds no organization role.
+		if holdAdmission == nil && (op == organization.Update || op == organization.UpdateMember || op == organization.OwnerTransfer || isTeamMutation(op) || isDomainMutation(op) || isDynamicRoleMutation(op) || isLifecycleMutation(op)) {
 			if e = s.authorizeUpdateRecovery(bounded, b, view); e != nil {
 				return organization.StoreResult{}, e
 			}
@@ -561,7 +563,9 @@ func (s *Service) revalidateRecovery(ctx context.Context, r *recoveryInput) erro
 		if err := s.revalidateLeaveRecovery(ctx, b, *r.leave); err != nil {
 			return err
 		}
-	} else if r.organization.Version != 0 {
+	} else if r.organization.Version != 0 && r.organizationHold == nil {
+		// A hold command's privacy administrator has no membership; its
+		// recovery admission rechecked the hold observation above.
 		view, err := s.participant.repository.Read(ctx, organization.Query{Operation: organization.Get, TenantID: b.TenantID, ActorID: identity.UserID(b.ActorID), OrganizationID: organization.ID(b.RecordID), Lifecycle: r.lifecycle || isLifecycleMutation(organization.Operation(b.OperationID))})
 		if err != nil {
 			return err

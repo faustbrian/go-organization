@@ -43,6 +43,10 @@ func (p organizationHoldLegalPolicy) Decide(ctx context.Context, c authorization
 	return authorization.Decision{Outcome: outcome, Revision: 1}, nil
 }
 
+// organizationHoldPrivacyAdmin is the configured privacy administrator. It is
+// not a member of any test organization: hold authority is membership-free and tenant-bound.
+const organizationHoldPrivacyAdmin = "outsider"
+
 func organizationHoldNativeFixture(t *testing.T) *ownerFixture {
 	t.Helper()
 	return organizationHoldNativeFixtureBefore(t, nil)
@@ -91,13 +95,13 @@ func organizationHoldNativeFixtureBefore(t *testing.T, before func(*ownerFixture
 
 func organizationHoldNativeOwner(t *testing.T, f *ownerFixture, allow bool) *organizationpg.OrganizationHoldService {
 	t.Helper()
-	tenant, actor := transferTenants["org-test-basic"], transferUser("owner")
+	tenant, actor := transferTenants["org-test-basic"], transferUser(organizationHoldPrivacyAdmin)
 	return organizationHoldNativeOwnerWithPolicy(t, f, organizationHoldLegalPolicy{tenant: tenant, actor: actor, allow: allow})
 }
 
 func organizationHoldNativeOwnerWithPolicy(t *testing.T, f *ownerFixture, policy authorization.Service) *organizationpg.OrganizationHoldService {
 	t.Helper()
-	tenant, actor := transferTenants["org-test-basic"], transferUser("owner")
+	tenant, actor := transferTenants["org-test-basic"], transferUser(organizationHoldPrivacyAdmin)
 	source, err := organizationpg.NewOrganizationHoldService(slugNativeOperationService(t, f.service), organization.OrganizationHoldConfig{Profile: organization.OrganizationHoldProfile{Version: 1, TenantID: identity.TenantID(tenant), ActorID: identity.UserID(actor), AuthorityID: "selected-legal-operator", PolicyVersion: 1}, Authorization: policy})
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +120,7 @@ func organizationHoldRequest(t *testing.T, auth organization.Authentication, rec
 
 func readOrganizationHold(t *testing.T, f *ownerFixture, source *organizationpg.OrganizationHoldService) organization.OrganizationHoldObservation {
 	t.Helper()
-	got, err := source.Get(f.ctx, organization.OrganizationHoldReadRequest{Authentication: f.auth(transferTenants["org-test-basic"], "owner"), OrganizationID: metadataOrganization, CorrelationID: "hold-read"})
+	got, err := source.Get(f.ctx, organization.OrganizationHoldReadRequest{Authentication: f.auth(transferTenants["org-test-basic"], organizationHoldPrivacyAdmin), OrganizationID: metadataOrganization, CorrelationID: "hold-read"})
 	if err != nil {
 		t.Fatal("selected current hold read", err)
 	}
@@ -148,7 +152,7 @@ func TestOrganizationHoldNativeSelectedAuthorityMonotonicReplay(t *testing.T) {
 		t.Fatal("legacy organization inferred unheld")
 	}
 	requireOrganizationHoldEraseDenied(t, f)
-	initialize := organizationHoldRequest(t, f.auth(tenant, "owner"), initial.Record, organization.OrganizationHoldInitializeUnheld, "initialize-unheld")
+	initialize := organizationHoldRequest(t, f.auth(tenant, organizationHoldPrivacyAdmin), initial.Record, organization.OrganizationHoldInitializeUnheld, "initialize-unheld")
 	result, err := source.Change(f.ctx, initialize, "127.0.0.1")
 	if err != nil || result.Receipt.Outcome != identity.CommitOutcomeCommitted || result.Receipt.Feature == nil || result.Receipt.Feature.Operation != organization.OrganizationHoldOperation() {
 		t.Fatal("exact selected hold initialization did not commit", err)
@@ -157,7 +161,7 @@ func TestOrganizationHoldNativeSelectedAuthorityMonotonicReplay(t *testing.T) {
 	if unheld.Record.State != organization.OrganizationHoldUnheld || unheld.Record.Version != 1 || unheld.Record.OrganizationVersion != initial.Record.OrganizationVersion+1 {
 		t.Fatal("initialization did not establish exact first coupled authority")
 	}
-	place := organizationHoldRequest(t, f.auth(tenant, "owner"), unheld.Record, organization.OrganizationHoldPlace, "place-retention")
+	place := organizationHoldRequest(t, f.auth(tenant, organizationHoldPrivacyAdmin), unheld.Record, organization.OrganizationHoldPlace, "place-retention")
 	heldResult, err := source.Change(f.ctx, place, "127.0.0.1")
 	if err != nil || heldResult.Receipt.Outcome != identity.CommitOutcomeCommitted {
 		t.Fatal("selected place failed", err)
@@ -167,7 +171,7 @@ func TestOrganizationHoldNativeSelectedAuthorityMonotonicReplay(t *testing.T) {
 		t.Fatal("placed hold left unheld authority")
 	}
 	requireOrganizationHoldEraseDenied(t, f)
-	release := organizationHoldRequest(t, f.auth(tenant, "owner"), held.Record, organization.OrganizationHoldRelease, "release-retention")
+	release := organizationHoldRequest(t, f.auth(tenant, organizationHoldPrivacyAdmin), held.Record, organization.OrganizationHoldRelease, "release-retention")
 	releasedResult, err := source.Change(f.ctx, release, "127.0.0.1")
 	if err != nil || releasedResult.Receipt.Outcome != identity.CommitOutcomeCommitted {
 		t.Fatal("selected release failed", err)
@@ -190,7 +194,7 @@ func TestOrganizationHoldNativeSelectedAuthorityMonotonicReplay(t *testing.T) {
 	// before its Work. The saved authorized intent must remain stale even though
 	// the current boolean returns to Unheld; no naked hold rows are fabricated.
 	writeDecisions := 0
-	policy := organizationHoldLegalPolicy{tenant: tenant, actor: transferUser("owner"), allow: true}
+	policy := organizationHoldLegalPolicy{tenant: tenant, actor: transferUser(organizationHoldPrivacyAdmin), allow: true}
 	policy.beforeReturn = func(c authorization.DecisionContext) {
 		if !reflect.DeepEqual(c.Request.Resource.Attributes["organization.hold.change"], authorization.StringValue(strconv.FormatUint(uint64(organization.OrganizationHoldPlace), 10))) {
 			return
@@ -201,18 +205,18 @@ func TestOrganizationHoldNativeSelectedAuthorityMonotonicReplay(t *testing.T) {
 		}
 		nested := organizationHoldNativeOwner(t, f, true)
 		current := readOrganizationHold(t, f, nested)
-		placed, err := nested.Change(f.ctx, organizationHoldRequest(t, f.auth(tenant, "owner"), current.Record, organization.OrganizationHoldPlace, "window-place"), "127.0.0.1")
+		placed, err := nested.Change(f.ctx, organizationHoldRequest(t, f.auth(tenant, organizationHoldPrivacyAdmin), current.Record, organization.OrganizationHoldPlace, "window-place"), "127.0.0.1")
 		if err != nil || placed.Receipt.Outcome != identity.CommitOutcomeCommitted {
 			t.Fatal("genuine held successor in preparation window", err)
 		}
 		heldNow := readOrganizationHold(t, f, nested)
-		restored, err := nested.Change(f.ctx, organizationHoldRequest(t, f.auth(tenant, "owner"), heldNow.Record, organization.OrganizationHoldRelease, "window-release"), "127.0.0.1")
+		restored, err := nested.Change(f.ctx, organizationHoldRequest(t, f.auth(tenant, organizationHoldPrivacyAdmin), heldNow.Record, organization.OrganizationHoldRelease, "window-release"), "127.0.0.1")
 		if err != nil || restored.Receipt.Outcome != identity.CommitOutcomeCommitted {
 			t.Fatal("genuine released successor in preparation window", err)
 		}
 	}
 	stalePrepared := organizationHoldNativeOwnerWithPolicy(t, f, policy)
-	if _, err := stalePrepared.Change(f.ctx, organizationHoldRequest(t, f.auth(tenant, "owner"), released.Record, organization.OrganizationHoldPlace, "stale-prepared-after-release"), "127.0.0.1"); !errors.Is(err, organization.ErrConflict) {
+	if _, err := stalePrepared.Change(f.ctx, organizationHoldRequest(t, f.auth(tenant, organizationHoldPrivacyAdmin), released.Record, organization.OrganizationHoldPlace, "stale-prepared-after-release"), "127.0.0.1"); !errors.Is(err, organization.ErrConflict) {
 		t.Fatal("release revived an already-authorized stale original intent", err)
 	}
 	currentAfterWindow := readOrganizationHold(t, f, source)
@@ -220,18 +224,18 @@ func TestOrganizationHoldNativeSelectedAuthorityMonotonicReplay(t *testing.T) {
 		t.Fatal("prepared intent changed genuine released successor")
 	}
 	released = currentAfterWindow
-	stale := organizationHoldRequest(t, f.auth(tenant, "owner"), unheld.Record, organization.OrganizationHoldPlace, "stale-after-release")
+	stale := organizationHoldRequest(t, f.auth(tenant, organizationHoldPrivacyAdmin), unheld.Record, organization.OrganizationHoldPlace, "stale-after-release")
 	if _, err := source.Change(f.ctx, stale, "127.0.0.1"); !errors.Is(err, organization.ErrConflict) {
 		t.Fatal("old unheld generation became executable after release", err)
 	}
 	ordinary := organizationHoldNativeOwner(t, f, false)
-	if _, err := ordinary.Get(f.ctx, organization.OrganizationHoldReadRequest{Authentication: f.auth(tenant, "owner"), OrganizationID: metadataOrganization, CorrelationID: "ordinary"}); !errors.Is(err, organization.ErrForbidden) {
+	if _, err := ordinary.Get(f.ctx, organization.OrganizationHoldReadRequest{Authentication: f.auth(tenant, organizationHoldPrivacyAdmin), OrganizationID: metadataOrganization, CorrelationID: "ordinary"}); !errors.Is(err, organization.ErrForbidden) {
 		t.Fatal("ordinary organization owner disclosed hold authority", err)
 	}
-	if _, err := ordinary.Change(f.ctx, organizationHoldRequest(t, f.auth(tenant, "owner"), released.Record, organization.OrganizationHoldPlace, "ordinary-owner"), "127.0.0.1"); !errors.Is(err, organization.ErrForbidden) {
+	if _, err := ordinary.Change(f.ctx, organizationHoldRequest(t, f.auth(tenant, organizationHoldPrivacyAdmin), released.Record, organization.OrganizationHoldPlace, "ordinary-owner"), "127.0.0.1"); !errors.Is(err, organization.ErrForbidden) {
 		t.Fatal("ordinary update grant placed legal hold", err)
 	}
-	foreign := organizationHoldRequest(t, f.auth(tenant, "owner"), released.Record, organization.OrganizationHoldPlace, "foreign-scope")
+	foreign := organizationHoldRequest(t, f.auth(tenant, organizationHoldPrivacyAdmin), released.Record, organization.OrganizationHoldPlace, "foreign-scope")
 	foreign.Expected.TenantID = identity.TenantID(transferTenants["org-test-scope"])
 	if _, err := source.Change(f.ctx, foreign, "127.0.0.1"); !errors.Is(err, organization.ErrForbidden) {
 		t.Fatal("foreign tenant changed hold authority", err)
@@ -266,7 +270,7 @@ func TestOrganizationHoldNativeLateOutboxFailureRollsBack(t *testing.T) {
 	if _, err := f.pool.Raw().Exec(f.ctx, `CREATE FUNCTION organization.reject_hold_lifecycle() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'controlled hold lifecycle rollback'; END $$; CREATE TRIGGER reject_hold_lifecycle BEFORE INSERT ON public.identity_outbox_bindings FOR EACH ROW EXECUTE FUNCTION organization.reject_hold_lifecycle()`); err != nil {
 		t.Fatal(err)
 	}
-	r := organizationHoldRequest(t, f.auth(tenant, "owner"), before.Record, organization.OrganizationHoldInitializeHeld, "late-outbox-rollback")
+	r := organizationHoldRequest(t, f.auth(tenant, organizationHoldPrivacyAdmin), before.Record, organization.OrganizationHoldInitializeHeld, "late-outbox-rollback")
 	result, err := source.Change(f.ctx, r, "127.0.0.1")
 	if err == nil || result.Receipt.Outcome == identity.CommitOutcomeCommitted {
 		t.Fatal("late outbox failure reported successful hold")
@@ -307,7 +311,7 @@ func TestOrganizationHoldMigrationKeepsLegacyRowsUnknownWithoutRewrite(t *testin
 	commitRole(t, f.orgFixture, lifecycleCommand(t, f, tenant, organization.Archive), nil)
 	source := organizationHoldNativeOwner(t, f, true)
 	initial := readOrganizationHold(t, f, source)
-	request := organizationHoldRequest(t, f.auth(tenant, "owner"), initial.Record, organization.OrganizationHoldInitializeUnheld, "initialize-selected")
+	request := organizationHoldRequest(t, f.auth(tenant, organizationHoldPrivacyAdmin), initial.Record, organization.OrganizationHoldInitializeUnheld, "initialize-selected")
 	first, err := source.Change(f.ctx, request, "127.0.0.1")
 	if err != nil || first.Receipt.Outcome != identity.CommitOutcomeCommitted {
 		t.Fatal("initialize the selected organization", err)
@@ -332,7 +336,7 @@ func TestOrganizationHoldNoChangeCommitsWhileDeletionRowLockHeld(t *testing.T) {
 	commitRole(t, f.orgFixture, lifecycleCommand(t, f, tenant, organization.Archive), nil)
 	source := organizationHoldNativeOwner(t, f, true)
 	initial := readOrganizationHold(t, f, source)
-	if _, err := source.Change(f.ctx, organizationHoldRequest(t, f.auth(tenant, "owner"), initial.Record, organization.OrganizationHoldInitializeUnheld, "lock-initialize"), "127.0.0.1"); err != nil {
+	if _, err := source.Change(f.ctx, organizationHoldRequest(t, f.auth(tenant, organizationHoldPrivacyAdmin), initial.Record, organization.OrganizationHoldInitializeUnheld, "lock-initialize"), "127.0.0.1"); err != nil {
 		t.Fatal(err)
 	}
 	unheld := readOrganizationHold(t, f, source)
@@ -348,7 +352,7 @@ func TestOrganizationHoldNoChangeCommitsWhileDeletionRowLockHeld(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		result, err := organizationHoldNativeOwner(t, f, true).Change(f.ctx, organizationHoldRequest(t, f.auth(tenant, "owner"), unheld.Record, organization.OrganizationHoldPlace, "lock-place"), "127.0.0.1")
+		result, err := organizationHoldNativeOwner(t, f, true).Change(f.ctx, organizationHoldRequest(t, f.auth(tenant, organizationHoldPrivacyAdmin), unheld.Record, organization.OrganizationHoldPlace, "lock-place"), "127.0.0.1")
 		if err == nil && result.Receipt.Outcome != identity.CommitOutcomeCommitted {
 			err = errors.New("place did not commit")
 		}
@@ -377,14 +381,14 @@ func TestOrganizationHoldConcurrentChangesSerialize(t *testing.T) {
 	commitRole(t, f.orgFixture, lifecycleCommand(t, f, tenant, organization.Archive), nil)
 	source := organizationHoldNativeOwner(t, f, true)
 	initial := readOrganizationHold(t, f, source)
-	if _, err := source.Change(f.ctx, organizationHoldRequest(t, f.auth(tenant, "owner"), initial.Record, organization.OrganizationHoldInitializeUnheld, "race-initialize"), "127.0.0.1"); err != nil {
+	if _, err := source.Change(f.ctx, organizationHoldRequest(t, f.auth(tenant, organizationHoldPrivacyAdmin), initial.Record, organization.OrganizationHoldInitializeUnheld, "race-initialize"), "127.0.0.1"); err != nil {
 		t.Fatal(err)
 	}
 	unheld := readOrganizationHold(t, f, source)
 	results := make(chan error, 2)
 	for _, label := range []string{"race-place-a", "race-place-b"} {
 		go func() {
-			result, err := organizationHoldNativeOwner(t, f, true).Change(f.ctx, organizationHoldRequest(t, f.auth(tenant, "owner"), unheld.Record, organization.OrganizationHoldPlace, label), "127.0.0.1")
+			result, err := organizationHoldNativeOwner(t, f, true).Change(f.ctx, organizationHoldRequest(t, f.auth(tenant, organizationHoldPrivacyAdmin), unheld.Record, organization.OrganizationHoldPlace, label), "127.0.0.1")
 			if err == nil && result.Receipt.Outcome != identity.CommitOutcomeCommitted {
 				err = organization.ErrConflict
 			}
@@ -439,9 +443,10 @@ func TestOrganizationHoldRefusesActorsOtherThanTheProfileActor(t *testing.T) {
 	f.add(t, tenant, "member", organization.RoleMember, 2)
 	commitRole(t, f.orgFixture, lifecycleCommand(t, f, tenant, organization.Archive), nil)
 	initial := readOrganizationHold(t, f, organizationHoldNativeOwner(t, f, true))
-	for _, actor := range []string{"second", "member"} {
-		// The policy allows this actor; only the configured profile actor
-		// may control the hold.
+	for _, actor := range []string{"owner", "second", "member"} {
+		// The policy allows this actor; only the configured privacy
+		// administrator may control the hold, never the organization's own
+		// owners or members.
 		source := organizationHoldNativeOwnerWithPolicy(t, f, organizationHoldLegalPolicy{tenant: tenant, actor: transferUser(actor), allow: true})
 		request := organizationHoldRequest(t, f.auth(tenant, actor), initial.Record, organization.OrganizationHoldInitializeUnheld, "other-actor-"+actor)
 		if _, err := source.Change(f.ctx, request, "127.0.0.1"); !errors.Is(err, organization.ErrForbidden) {
