@@ -299,7 +299,14 @@ credential issued at an older epoch is unusable for good. A credential owner
 uses it to retire such credentials durably after an archive. Inside its own
 Work, `RequireCredentialEpoch(ctx, work, contributor, epoch)` holds the row FOR
 SHARE and rejects any changed state, version or epoch. Neither call grants
-authority or invokes policy; the consumer authorizes its own command.
+authority or invokes policy; the consumer authorizes its own command before
+calling and must not disclose the state or found-versus-forbidden outcome to
+its caller. Take the organization fence before locking any credential row of
+that organization. Never use the epoch to verify a credential: verification
+uses the active-only observation. A hard-deleted organization row reads as
+forbidden, never as proof of retirement. Lifecycle states are the exported
+`LifecycleActive` and `LifecycleArchived` plus the stored `deleted` state, which
+the root package does not export.
 
 ## Exact-session active organization selection
 

@@ -36,8 +36,11 @@ func (e CredentialEpoch) valid() bool {
 }
 
 // ObserveCredentialEpoch reads one organization's state and credential epoch
-// from the primary. A missing organization returns ErrForbidden; all failures
-// return a zero value. It is uncached and never authenticates anyone.
+// from the primary. A missing or hard-deleted organization returns
+// ErrForbidden; all failures return a zero value. It is uncached and never
+// authenticates anyone: never use it to verify a credential, which needs the
+// active-only ObserveCredentialAuthority. Authorize the caller before calling,
+// and never disclose the state or whether a row was found to the caller.
 func (r *Repository) ObserveCredentialEpoch(ctx context.Context, tenant identity.TenantID, org organization.ID) (CredentialEpoch, error) {
 	if r == nil || r.pool == nil || ctx == nil || !scope(string(tenant)) || !scope(string(org)) {
 		return CredentialEpoch{}, organization.ErrInvalidInput
@@ -65,7 +68,9 @@ FROM organization.organizations WHERE tenant_id=$1 AND organization_id=$2`, stri
 
 // RequireCredentialEpoch fences the exact observed state and epoch in the
 // invoking contributor's existing Work, holding the organization row FOR SHARE
-// so no lifecycle transition commits under it. It owns no transaction and
+// so no lifecycle transition commits under it. Lock order: call it before
+// locking any credential row of that organization. A missing row is
+// Forbidden: a hard delete is no proof of retirement and grants no action. It owns no transaction and
 // invokes no policy callback; the consumer authorizes its own command. A
 // changed state, version or epoch returns ForbiddenError.
 func (r *Repository) RequireCredentialEpoch(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, e CredentialEpoch) error {
