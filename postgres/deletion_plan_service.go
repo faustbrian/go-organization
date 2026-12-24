@@ -100,6 +100,13 @@ func (s *DeletionPlanService) ReadOriginal(ctx context.Context, r DeletionPlanRe
 	return s.original(ctx, r, readDeletionPlan)
 }
 
+// readAdmittedOriginal is ReadOriginal for deletion admission and its
+// same-key replays: it also accepts the organization one version past the
+// plan when that plan's deletion was already admitted.
+func (s *DeletionPlanService) readAdmittedOriginal(ctx context.Context, r DeletionPlanRequest, digest organization.DeletionPlanDigest) (DeletionPlanCustody, bool, error) {
+	return s.originalAdmitted(ctx, r, readAdmittedDeletionPlan, &digest)
+}
+
 type deletionPlanInvocation struct {
 	owner   *DeletionPlanService
 	request DeletionPlanRequest
@@ -113,15 +120,20 @@ type deletionPlanLookup uint8
 const (
 	retainDeletionPlan deletionPlanLookup = iota + 1
 	readDeletionPlan
+	readAdmittedDeletionPlan
 )
 
 func (s *DeletionPlanService) original(ctx context.Context, r DeletionPlanRequest, mode deletionPlanLookup) (DeletionPlanCustody, bool, error) {
+	return s.originalAdmitted(ctx, r, mode, nil)
+}
+
+func (s *DeletionPlanService) originalAdmitted(ctx context.Context, r DeletionPlanRequest, mode deletionPlanLookup, admitted *organization.DeletionPlanDigest) (DeletionPlanCustody, bool, error) {
 	if ctx == nil || s == nil || s.operations == nil || r.Key.Validate() != nil || r.Key.TenantID != r.Authentication.TenantID || r.OrganizationVersion == 0 || r.OrganizationVersion == ^uint64(0) || !scope(r.CorrelationID) {
 		return DeletionPlanCustody{}, false, organization.ErrInvalidInput
 	}
 	bounded, cancel := context.WithTimeout(ctx, s.operations.source.config.Core.MaximumDuration)
 	defer cancel()
-	actor, _, err := s.observe(bounded, r)
+	actor, _, err := s.observe(bounded, r, admitted)
 	if err != nil {
 		return DeletionPlanCustody{}, false, err
 	}
@@ -159,7 +171,7 @@ func (s *DeletionPlanService) original(ctx context.Context, r DeletionPlanReques
 	if err != nil {
 		return DeletionPlanCustody{}, false, err
 	}
-	if _, _, err = s.observe(bounded, r); err != nil {
+	if _, _, err = s.observe(bounded, r, admitted); err != nil {
 		return DeletionPlanCustody{}, false, err
 	}
 	return DeletionPlanCustody{state: &projection}, true, nil
@@ -193,7 +205,10 @@ func (s *DeletionPlanService) intent(r DeletionPlanRequest) (identity.RequestInt
 
 // observe uses the existing password-session/current owner lifecycle read and
 // a distinct current delete action decision. No hold-free admission is returned.
-func (s *DeletionPlanService) observe(ctx context.Context, r DeletionPlanRequest) (identity.UserID, organization.View, error) {
+// observe checks the plan's exact organization version. With admitted set, it
+// also accepts the version one past the plan when that exact plan, by key,
+// version and digest, was already admitted.
+func (s *DeletionPlanService) observe(ctx context.Context, r DeletionPlanRequest, admitted *organization.DeletionPlanDigest) (identity.UserID, organization.View, error) {
 	view, err := s.operations.source.GetLifecycle(ctx, organization.ReadRequest{Authentication: r.Authentication, OrganizationID: r.Key.OrganizationID, CorrelationID: r.CorrelationID})
 	if err != nil {
 		return "", organization.View{}, err
@@ -201,7 +216,7 @@ func (s *DeletionPlanService) observe(ctx context.Context, r DeletionPlanRequest
 	if view.LifecycleState != organization.LifecycleArchived || view.Organization.Active || view.Actor.Role != organization.RoleOwner || !view.Actor.Active || view.OwnerCount == 0 {
 		return "", organization.View{}, organization.ErrForbidden
 	}
-	if view.Organization.Version != r.OrganizationVersion {
+	if view.Organization.Version != r.OrganizationVersion && !(admitted != nil && view.Organization.Version == r.OrganizationVersion+1 && s.admittedFor(ctx, r, *admitted)) {
 		return "", organization.View{}, organization.ErrConflict
 	}
 	core := s.operations.source.config.Core
@@ -226,7 +241,7 @@ func (p *deletionPlanInvocation) prepare(ctx context.Context, b kernel.RequestKe
 	if !ok || !actualOK || !reflect.DeepEqual(expected, actual) {
 		return nil, organization.ErrInvalidInput
 	}
-	actor, _, err := p.owner.observe(ctx, p.request)
+	actor, _, err := p.owner.observe(ctx, p.request, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -296,4 +311,18 @@ func (DeletionPlanService) MarshalText() ([]byte, error) {
 }
 func (DeletionPlanCustody) MarshalText() ([]byte, error) {
 	return nil, organization.ErrSensitiveSerialization
+}
+
+// admittedFor reports whether this exact plan's deletion was admitted. The
+// organization version moves exactly once at admission, so only then may a
+// replay locate the plan one version past it.
+func (s *DeletionPlanService) admittedFor(ctx context.Context, r DeletionPlanRequest, digest organization.DeletionPlanDigest) bool {
+	var admitted bool
+	err := s.operations.source.participant.repository.pool.Raw().QueryRow(ctx, `SELECT to_regclass('organization.deletion_cascades') IS NOT NULL`).Scan(&admitted)
+	if err != nil || !admitted {
+		return false
+	}
+	err = s.operations.source.participant.repository.pool.Raw().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM organization.deletion_cascades WHERE tenant_id=$1 AND organization_id=$2 AND cascade_id=$3 AND generation=$4::numeric AND organization_version=$5::numeric AND plan_digest=$6)`,
+		string(r.Key.TenantID), string(r.Key.OrganizationID), string(r.Key.CascadeID), strconv.FormatUint(r.Key.Generation, 10), strconv.FormatUint(r.OrganizationVersion, 10), digest[:]).Scan(&admitted)
+	return err == nil && admitted
 }

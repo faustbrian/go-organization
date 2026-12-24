@@ -29,8 +29,10 @@ no custody; retry the same original key and intent, not a new identity.
 `DeletionPlanCustody.Original` returns structural metadata and the original
 binding, **not execution permission, a deletion receipt or consumer registration**.
 The captured manifest must later be verified against actual installed consumers
-and extensions by the eventual admission owner. Native Delete execution remains
-explicitly rejected, and ordinary archive/restore/contributor paths are unchanged.
+and extensions by the eventual admission owner. Native Delete execution is admitted only through `Admit` (below); every
+other Delete command is still rejected, and ordinary archive/restore paths
+are unchanged except that restore refuses an organization with a pending
+deletion.
 No proof consumption, protected counter charge, delete journal, audit/outbox,
 organization transition, consumer acknowledgement or deletion closure occurs.
 
@@ -72,3 +74,18 @@ durable original retention, reconstructed retry/read, non-owner/wrong-action
 refusal and unchanged ciphertext. It also checks that the proof, organization,
 delete journal and domain effects remain untouched. This native witness requires
 an explicitly approved isolated PostgreSQL fixture; compile is not runtime proof.
+
+## Deletion admission
+
+`Admit` takes the original `Retain` request (to locate the retained plan
+custody), the plan digest, a fresh delete-action password proof, a reason and
+a new idempotency key. It prepares with the root `DeletionPreparer` over a
+reader that serves only the retained plan plus current primary state, then
+executes one Work that locks the organization row, rechecks the archived
+version, current owner and authority, the restoration window against
+database time, the absence of a deletion cascade and the legal hold.
+Unknown and Held holds are journaled as terminal refusals; Unheld must equal
+the prepared record. The Work consumes the proof, advances the organization
+version (the row stays archived) and inserts the `deletion_cascades` row with
+status DeletionPending. Every hold change also advances the organization
+version, so initialize the hold before retaining the plan.

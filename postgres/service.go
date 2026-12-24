@@ -353,7 +353,7 @@ func (s *Service) execute(ctx context.Context, p PreparedCommand) (organization.
 		return organization.StoreResult{}, organization.ErrInvalidInput
 	}
 	u := &unitOfWork{service: s, prepared: p.state}
-	if organizationHoldBinding(p.state.binding) {
+	if organizationHoldBinding(p.state.binding) || organization.Operation(p.state.binding.OperationID) == organization.Delete {
 		return u.Execute(ctx, p.state.core)
 	}
 	if organization.Operation(p.state.binding.OperationID) == directoryOrganizationImport {
@@ -456,7 +456,9 @@ func (s *Service) Recover(ctx context.Context, a organization.Authentication, r 
 			}
 			holdAdmission = &organizationHoldRecovery{owner: owner, authentication: a, observation: current}
 			view = organization.View{Organization: current.Organization, LifecycleState: current.Lifecycle}
-		} else if isLifecycleMutation(op) {
+		} else if isLifecycleMutation(op) || op == organization.Delete {
+			// An admitted deletion keeps the organization archived, so its
+			// recovery reads the lifecycle view like archive and restore.
 			view, readErr = s.core.GetLifecycle(bounded, organization.ReadRequest{Authentication: a, OrganizationID: organization.ID(b.RecordID), CorrelationID: b.CorrelationID})
 		} else if s.participant.operationRestore != nil && (op == organization.CreateTeam || op == organization.UpdateTeam || op == organization.DeleteTeam || op == organization.AddTeamMember || op == organization.RemoveTeamMember || isDynamicRoleCRUDOperation(op) || op == organization.AssignDynamicRole || op == organization.RevokeDynamicRole) || op == organization.RemoveTeamMember && s.participant.naturalTeamRemove || op == organization.DeleteTeam && s.participant.naturalTeamDelete || op == organization.DeleteDynamicRole && s.participant.naturalDynamicRoleDelete || op == organization.RevokeDynamicRole && s.participant.naturalRoleRevoke || op == organization.RevokeDynamicRole && s.participant.naturalTeamRoleRevoke {
 			// These opt-in team/role operations require their write action, not an unrelated
@@ -480,7 +482,7 @@ func (s *Service) Recover(ctx context.Context, a organization.Authentication, r 
 		}
 	}
 	caller := authorization.DecisionContext{PolicyRevision: authorization.Revision(s.config.Core.PolicyVersion), CorrelationID: b.CorrelationID, Request: authorization.Request{Subject: authorization.Subject{Kind: authorization.SubjectUser, ID: authorization.SubjectID(b.ActorID)}, Action: authorization.Action(b.OperationID), Resource: authorization.Resource{Type: "identity.user", ID: authorization.ResourceID(b.UserID)}, Tenant: authorization.TenantID(b.TenantID), Environment: authorization.Environment{Time: s.config.Core.Clock.Now()}}}
-	u := &unitOfWork{service: s, recovery: &recoveryInput{binding: b, caller: caller, observed: observed, credential: credential, organization: admission.Organization, member: admission.Actor, organizationHold: holdAdmission, lifecycle: holdAdmission != nil}}
+	u := &unitOfWork{service: s, recovery: &recoveryInput{binding: b, caller: caller, observed: observed, credential: credential, organization: admission.Organization, member: admission.Actor, organizationHold: holdAdmission, lifecycle: holdAdmission != nil || op == organization.Delete}}
 	return u.Recover(bounded, b.CommandID)
 }
 

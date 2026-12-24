@@ -62,6 +62,12 @@ func (p *Contributor) ApplyFeature(ctx context.Context, w kernel.Work, command i
 			return identity.FeatureReceipt{}, e
 		}
 	}
+	if c.deletion != nil {
+		primary, e = p.restoreDeletion(ctx, c, command)
+		if e != nil {
+			return identity.FeatureReceipt{}, e
+		}
+	}
 	if e = p.admit(ctx, w, c, command, false); e != nil {
 		return identity.FeatureReceipt{}, e
 	}
@@ -70,7 +76,7 @@ func (p *Contributor) ApplyFeature(ctx context.Context, w kernel.Work, command i
 			return identity.FeatureReceipt{}, e
 		}
 	}
-	if c.operation == organization.OwnerTransfer || isLifecycleMutation(c.operation) {
+	if c.operation == organization.OwnerTransfer || isLifecycleMutation(c.operation) || c.deletion != nil {
 		if e = primary.Consume(ctx, w, p, command); e != nil {
 			return identity.FeatureReceipt{}, e
 		}
@@ -96,6 +102,8 @@ func (p *Contributor) ApplyFeature(ctx context.Context, w kernel.Work, command i
 		e = p.create(ctx, w, c)
 	} else if c.hold != nil {
 		e = p.mutateOrganizationHold(ctx, w, c)
+	} else if c.deletion != nil {
+		e = p.admitDeletion(ctx, w, c, command)
 	} else if c.operation == organization.Update {
 		e = p.update(ctx, w, c)
 	} else if c.operation == organization.OwnerTransfer {

@@ -216,6 +216,7 @@ type operationInvocation struct {
 	teamSelectionCSRF       *session.CSRFToken
 	deletionPlan            *deletionPlanInvocation
 	organizationHold        *organizationHoldInvocation
+	deletionAdmission       *deletionAdmissionInvocation
 }
 
 func (p *operationInvocation) feature() kernel.FeatureRegistration {
@@ -247,6 +248,7 @@ func (s *operationServiceState) compose(p *operationInvocation) (*Service, error
 		actor.operationRestore = p.restoreInput
 		actor.teamSelectionCSRF = p.teamSelectionCSRF
 		actor.organizationHold = p.organizationHold
+		actor.deletionAdmission = p.deletionAdmission
 		if p.deletionPlan != nil {
 			actor.deletionPlanCustody = true
 			actor.operationInput = p.deletionPlan.prepare
@@ -544,7 +546,7 @@ func operationError(ctx context.Context, err error) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	for _, known := range []error{organization.ErrInvalidInput, organization.ErrForbidden, organization.ErrConflict, organization.ErrLastOwner, organization.ErrLimit, organization.ErrUnavailable, context.Canceled, context.DeadlineExceeded} {
+	for _, known := range []error{organization.ErrInvalidInput, organization.ErrForbidden, organization.ErrConflict, organization.ErrLastOwner, organization.ErrLimit, organization.ErrHoldUninitialized, organization.ErrUnavailable, context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, known) {
 			return known
 		}

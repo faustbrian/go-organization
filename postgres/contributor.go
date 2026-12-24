@@ -88,6 +88,7 @@ type Contributor struct {
 	operationRestore    func(context.Context, kernel.RequestKeyPreparationBinding, []byte) (identity.CommandBinding, error)
 	deletionPlanCustody bool
 	organizationHold    *organizationHoldInvocation
+	deletionAdmission   *deletionAdmissionInvocation
 	// Only an isolated natural-removal invocation selects optional exact-effect
 	// correlation. Ordinary explicit team commands keep their original INSERT.
 	naturalTeamRemove bool
@@ -203,7 +204,7 @@ func (p *Contributor) FeatureOperations() []identity.FeatureOperation {
 		return []identity.FeatureOperation{organization.ApplyDomainProof.Descriptor()}
 	}
 	ops := []identity.FeatureOperation{organization.Create.Descriptor(), organization.Update.Descriptor(), organization.AddMember.Descriptor(), organization.UpdateMember.Descriptor(), organization.RemoveMember.Descriptor(), organization.LeaveMember.Descriptor()}
-	if p != nil && p.deletionPlanCustody {
+	if p != nil && (p.deletionPlanCustody || p.deletionAdmission != nil) {
 		ops = append(ops, organization.Delete.Descriptor())
 	}
 	if p != nil && p.organizationHold != nil {
@@ -286,6 +287,7 @@ type nativeCommand struct {
 	teamFields                              organization.TeamFieldsInput
 	memberRoles                             organization.MemberRolesInput
 	hold                                    *organization.OrganizationHoldInput
+	deletion                                *organization.DeletionPreparationInput
 }
 
 func text(name, value string) identity.FeatureField {
@@ -404,9 +406,13 @@ func (p *Contributor) decode(command identity.Command) (nativeCommand, error) {
 		return p.decodeOrganizationHold(command, s)
 	}
 	op := organization.Operation(s.Binding.OperationID)
-	// Original plan retention selects only the request-key codec. It must not
-	// enable deletion before current hold authority and native admission exist.
+	// Original plan retention selects only the request-key codec. Deletion is
+	// admitted only from the private prepared input of a deletion admission
+	// invocation; every other Delete command is refused.
 	if op == organization.Delete {
+		if p.deletionAdmission != nil {
+			return p.decodeDeletionAdmission(command, s)
+		}
 		return bad()
 	}
 	if s.Binding.ActorKind != authorization.SubjectUser || s.Binding.PolicyID != p.config.PolicyID || s.Binding.PolicyVersion != p.config.PolicyVersion {
@@ -676,6 +682,8 @@ func events(op organization.Operation) (string, string) {
 		return "organization.directory_imported.v1", string(op)
 	case organization.Archive:
 		return "organization.archived.v1", string(op)
+	case organization.Delete:
+		return "organization.deletion_requested.v1", string(op)
 	case organization.Restore:
 		return "organization.restored.v1", string(op)
 	case organization.CreateDynamicRole:
@@ -828,7 +836,7 @@ func (p *Contributor) admit(ctx context.Context, w kernel.Work, c nativeCommand,
 	if isEvidenceMutation(c.operation) && (!now.Before(c.domainProof.ExpiresAt) || c.domainProof.ObservedAt.After(now)) {
 		return identity.ForbiddenError{}
 	}
-	if c.operation == organization.OwnerTransfer || isLifecycleMutation(c.operation) {
+	if c.operation == organization.OwnerTransfer || isLifecycleMutation(c.operation) || c.deletion != nil {
 		life, err := c.original.Lifetime(now)
 		if err != nil || !life.Fresh {
 			return identity.ForbiddenError{}
@@ -896,6 +904,18 @@ func (p *Contributor) CheckFeatureCommit(ctx context.Context, w kernel.Work, com
 	if isDomainMutation(c.operation) {
 		if e = p.checkDomainCommit(ctx, w, c, command); e != nil {
 			return e
+		}
+	}
+	if c.deletion != nil {
+		if err := p.checkDeletionCommit(ctx, w, c); err != nil {
+			return err
+		}
+		primary, err := p.restoreDeletion(ctx, c, command)
+		if err != nil {
+			return err
+		}
+		if err = primary.Check(ctx, w, p, command); err != nil {
+			return err
 		}
 	}
 	// Domain reads can wait beyond the original observation/session lifetime.

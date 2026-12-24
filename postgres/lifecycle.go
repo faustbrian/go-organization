@@ -226,6 +226,23 @@ func (p *Contributor) mutateLifecycle(ctx context.Context, w kernel.Work, c nati
 	next := organization.LifecycleArchived
 	if c.operation == organization.Restore {
 		next = organization.LifecycleActive
+		// An admitted deletion keeps the organization archived; restoring it
+		// would revive an organization whose deletion is pending.
+		var installed bool
+		rows, e = w.Query(ctx, `SELECT to_regclass('organization.deletion_cascades') IS NOT NULL`)
+		if e = one(rows, e, &installed); e != nil {
+			return e
+		}
+		if installed {
+			var pending bool
+			rows, e = w.Query(ctx, `SELECT EXISTS(SELECT 1 FROM organization.deletion_cascades WHERE tenant_id=$1 AND organization_id=$2)`, string(b.TenantID), string(c.org.ID))
+			if e = one(rows, e, &pending); e != nil {
+				return e
+			}
+			if pending {
+				return identity.ConflictError{}
+			}
+		}
 	}
 	n, e := w.Exec(ctx, `UPDATE organization.organizations SET state=$4,version=version+1,lifecycle_reason=$5,lifecycle_changed_at=clock_timestamp() WHERE tenant_id=$1 AND organization_id=$2 AND version=$3::numeric AND version<18446744073709551615`, string(b.TenantID), string(c.org.ID), version, string(next), c.lifecycleReason)
 	if e != nil {

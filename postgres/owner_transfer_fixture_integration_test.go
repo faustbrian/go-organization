@@ -102,6 +102,9 @@ func transferProofSource(t *testing.T, ctx context.Context, pool *database.Pool,
 	// target. Ordinary transfer and archive/restore fixtures stay unchanged.
 	if len(lifecycle) > 1 && lifecycle[1] {
 		targets = append(targets, passwordpg.ReauthenticationTarget{Purpose: "identity.password.verify", Action: string(organization.Delete), Audience: transferAudience})
+		// Deletion admission consumes the delete-action proof; the password
+		// owner's consumption marker must admit that purpose.
+		history = passwordpg.OrganizationDeletionReauthenticationMigrationSource{Base: history, AddVersion: 13, ValidateVersion: 14, CutoverVersion: 15}
 	}
 	install("identity_password", history)
 	install("transfer_admission", riskpg.DurableCounterMigrationSource{Schema: "transfer_admission", Version: 1})

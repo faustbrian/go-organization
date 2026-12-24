@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Native organization deletion admission. `DeletionCascadeMigrationSource`
+  adds the append-only `organization.deletion_cascades` table, the
+  deletion-pending state, with INSERT/UPDATE/DELETE and TRUNCATE guards.
+  `DeletionPlanService.Admit` admits deletion of an archived organization
+  against a retained plan: in one Work it locks the organization row and
+  requires the plan's version, the current owner, an elapsed restoration
+  window, no existing deletion and an Unheld legal hold equal to the prepared
+  one, consumes the fresh delete proof, advances the organization version and
+  writes the cascade row with audit and outbox. A placed or uninitialized
+  hold is journaled as a terminal refusal (`ErrForbidden`,
+  `ErrHoldUninitialized`), and same-key retries return the original receipt
+  or refusal. The organization stays archived; restore is refused while a
+  deletion is pending. Terminal closure is separate.
+
 - Organization legal-hold reads and changes no longer join or fence
   organization membership: the configured privacy administrator is
   membership-free and tenant-bound, so an organization's own owners cannot
