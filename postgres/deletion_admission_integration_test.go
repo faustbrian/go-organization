@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/faustbrian/go-audit"
 	identity "github.com/faustbrian/go-identity"
 	kernel "github.com/faustbrian/go-identity/postgres"
 	migrations "github.com/faustbrian/go-migrations/v3"
@@ -173,6 +174,22 @@ func TestDeletionAdmissionAdmitsAnUnheldOrganizationOnce(t *testing.T) {
 	if again, err := nativeDeletionPlanService(t, f).Admit(f.ctx, r, "127.0.0.1"); err != nil || !reflect.DeepEqual(again, first) {
 		t.Fatal("a repeated admission changed its receipt", err)
 	}
+	// The admission's success audit carries the retaining plan's actor and
+	// command, exactly as the plan index records them.
+	var planActor, planCommand string
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT actor_id,command_id FROM organization.deletion_plans WHERE tenant_id=$1 AND cascade_id=$2 AND generation=$3::numeric`, d.tenant, string(d.retain.Key.CascadeID), strconv.FormatUint(d.retain.Key.Generation, 10)).Scan(&planActor, &planCommand); err != nil {
+		t.Fatal("read the retained plan", err)
+	}
+	var audits int
+	var auditActor, auditCommand string
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*),coalesce(min(convert_from(r.canonical_record,'UTF8')::jsonb #>> '{attributes,deletion.plan_actor}'),''),coalesce(min(convert_from(r.canonical_record,'UTF8')::jsonb #>> '{attributes,deletion.plan_command}'),'')
+ FROM audit.records r
+ WHERE convert_from(r.canonical_record,'UTF8')::jsonb #>> '{context,tenant_id}'=$1 AND convert_from(r.canonical_record,'UTF8')::jsonb #>> '{attributes,command.id}'=$2 AND r.action='identity.organization.delete' AND r.outcome=$3`, d.tenant, string(first.Receipt.Binding.CommandID), int16(audit.OutcomeSucceeded)).Scan(&audits, &auditActor, &auditCommand); err != nil {
+		t.Fatal("read the admission audit", err)
+	}
+	if audits != 1 || planActor == "" || planCommand == "" || auditActor != planActor || auditCommand != planCommand {
+		t.Fatal("the admission audit did not carry the retaining plan's actor and command", audits, planActor, planCommand, auditActor, auditCommand)
+	}
 	var state, version, status, holdVersion string
 	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT o.state,o.version::text,d.status::text,d.hold_version::text FROM organization.organizations o JOIN organization.deletion_cascades d USING(tenant_id,organization_id) WHERE o.tenant_id=$1 AND o.organization_id=$2`, d.tenant, string(metadataOrganization)).Scan(&state, &version, &status, &holdVersion); err != nil {
 		t.Fatal("read the admitted deletion", err)
@@ -221,6 +238,11 @@ func TestDeletionAdmissionRefusesHeldAndUninitializedHoldsAsAuditedOutcomes(t *t
 			var audits int
 			if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*) FROM audit.records WHERE action='identity.organization.delete'`).Scan(&audits); err != nil || audits != 1 {
 				t.Fatal("the refused admission was not audited exactly once", audits, err)
+			}
+			// A refusal's audit carries none of the success-only attributes.
+			var carried int
+			if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*) FROM audit.records WHERE action='identity.organization.delete' AND (convert_from(canonical_record,'UTF8')::jsonb->'attributes') ?| ARRAY['deletion.plan_actor','deletion.plan_command']`).Scan(&carried); err != nil || carried != 0 {
+				t.Fatal("a refused admission's audit carried plan attributes", carried, err)
 			}
 		})
 	}

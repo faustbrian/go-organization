@@ -266,33 +266,43 @@ LIMIT 1`
 // version with the cited digest, which covers its cascade key, and rebuilds
 // it with the current profile's consumers. No such row, or a rebuilt digest
 // that differs, is a stale or unknown plan (ErrConflict).
-func (s *DeletionPlanService) indexedPlan(ctx context.Context, tenant identity.TenantID, org organization.ID, version uint64, cited organization.DeletionPlanDigest) (organization.DeletionPlan, error) {
-	var cascade, generation, profileVersion, manifest string
+// retainedPlan names the actor and command that retained an indexed plan.
+type retainedPlan struct {
+	actor   identity.UserID
+	command identity.CommandID
+}
+
+func (s *DeletionPlanService) indexedPlan(ctx context.Context, tenant identity.TenantID, org organization.ID, version uint64, cited organization.DeletionPlanDigest) (organization.DeletionPlan, retainedPlan, error) {
+	var cascade, generation, profileVersion, manifest, actor, command string
 	var archivedAt time.Time
-	err := s.operations.source.participant.repository.pool.Raw().QueryRow(ctx, `SELECT cascade_id,generation::text,profile_version::text,archived_at,consumer_manifest_version FROM organization.deletion_plans WHERE tenant_id=$1 AND organization_id=$2 AND organization_version=$3::numeric AND plan_digest=$4`,
-		string(tenant), string(org), strconv.FormatUint(version, 10), cited[:]).Scan(&cascade, &generation, &profileVersion, &archivedAt, &manifest)
+	err := s.operations.source.participant.repository.pool.Raw().QueryRow(ctx, `SELECT cascade_id,generation::text,profile_version::text,archived_at,consumer_manifest_version,actor_id,command_id FROM organization.deletion_plans WHERE tenant_id=$1 AND organization_id=$2 AND organization_version=$3::numeric AND plan_digest=$4`,
+		string(tenant), string(org), strconv.FormatUint(version, 10), cited[:]).Scan(&cascade, &generation, &profileVersion, &archivedAt, &manifest, &actor, &command)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return organization.DeletionPlan{}, organization.ErrConflict
+		return organization.DeletionPlan{}, retainedPlan{}, organization.ErrConflict
 	}
 	if err != nil {
-		return organization.DeletionPlan{}, storageError(ctx, err)
+		return organization.DeletionPlan{}, retainedPlan{}, storageError(ctx, err)
 	}
 	if profileVersion != strconv.FormatUint(s.config.Profile.Version, 10) {
-		return organization.DeletionPlan{}, organization.ErrConflict
+		return organization.DeletionPlan{}, retainedPlan{}, organization.ErrConflict
 	}
 	n, err := positive(generation)
 	if err != nil {
-		return organization.DeletionPlan{}, organization.ErrUnavailable
+		return organization.DeletionPlan{}, retainedPlan{}, organization.ErrUnavailable
 	}
 	key := organization.DeletionPlanKey{TenantID: tenant, OrganizationID: org, CascadeID: organization.CascadeID(cascade), Generation: n}
 	plan, err := organization.NewDeletionPlan(organization.DeletionPlanSpec{Key: key, OrganizationVersion: version, ProfileVersion: s.config.Profile.Version, ArchivedAt: archivedAt.UTC(), ConsumerManifestVersion: manifest, Consumers: s.config.Profile.Consumers})
 	if err != nil {
-		return organization.DeletionPlan{}, organization.ErrUnavailable
+		return organization.DeletionPlan{}, retainedPlan{}, organization.ErrUnavailable
 	}
 	if plan.Digest() != cited {
-		return organization.DeletionPlan{}, organization.ErrConflict
+		return organization.DeletionPlan{}, retainedPlan{}, organization.ErrConflict
 	}
-	return plan, nil
+	commandID, err := identity.ParseCommandID(command)
+	if err != nil || string(commandID) != command || actor == "" {
+		return organization.DeletionPlan{}, retainedPlan{}, organization.ErrUnavailable
+	}
+	return plan, retainedPlan{actor: identity.UserID(actor), command: commandID}, nil
 }
 
 func (s *DeletionPlanService) intent(r DeletionPlanRequest) (identity.RequestIntent, error) {

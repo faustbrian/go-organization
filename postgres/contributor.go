@@ -209,6 +209,30 @@ func NewContributor(repository *Repository, c ContributorConfig) (*Contributor, 
 func (*Contributor) Descriptor() kernel.ContributorDescriptor {
 	return kernel.ContributorDescriptor{Owner: "organization/postgres", ContractID: "organization.membership", Version: 1}
 }
+
+// Field names the deletion admission copies from the retaining plan, and
+// the success-audit attributes the kernel carries them in.
+const (
+	deletionPlanActorField   = "deletion-plan-actor"
+	deletionPlanCommandField = "deletion-plan-command"
+)
+
+// FeatureAuditAttributes declares, for deletion admission only, the
+// retaining plan's actor and command on the admission's success audit. The
+// kernel copies them from the admission command's own fields.
+func (p *Contributor) FeatureAuditAttributes(op identity.FeatureOperation) []kernel.FeatureAuditAttribute {
+	if p == nil || p.deletionAdmission == nil || op != organization.Delete.Descriptor() {
+		return nil
+	}
+	return []kernel.FeatureAuditAttribute{
+		// text() puts organization fields in the organization namespace.
+		{Key: "deletion.plan_actor", Field: "organization." + deletionPlanActorField, Kind: kernel.FeatureAuditSafeID, Required: true},
+		{Key: "deletion.plan_command", Field: "organization." + deletionPlanCommandField, Kind: kernel.FeatureAuditCommandID, Required: true},
+	}
+}
+
+var _ kernel.FeatureAuditAttributeContributor = (*Contributor)(nil)
+
 func (p *Contributor) FeatureOperations() []identity.FeatureOperation {
 	if p != nil && p.ssoEvidence != nil {
 		return []identity.FeatureOperation{organization.ApplyDomainProof.Descriptor()}

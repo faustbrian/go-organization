@@ -70,7 +70,7 @@ func (s *DeletionPlanService) Admit(ctx context.Context, r DeletionAdmissionRequ
 		cancel()
 		return DeletionAdmissionResult{}, err
 	}
-	plan, err := s.indexedPlan(bounded, r.Authentication.TenantID, r.OrganizationID, r.OrganizationVersion, r.PlanDigest)
+	plan, retained, err := s.indexedPlan(bounded, r.Authentication.TenantID, r.OrganizationID, r.OrganizationVersion, r.PlanDigest)
 	cancel()
 	if err != nil {
 		return DeletionAdmissionResult{}, err
@@ -85,14 +85,17 @@ func (s *DeletionPlanService) Admit(ctx context.Context, r DeletionAdmissionRequ
 	if err != nil {
 		return DeletionAdmissionResult{}, organization.ErrInvalidInput
 	}
-	admission := &deletionAdmissionInvocation{owner: s}
+	admission := &deletionAdmissionInvocation{owner: s, retained: retained}
 	p := &operationInvocation{state: s.operations, op: organization.Delete, deletionAdmission: admission}
 	p.prepareNative = func(ctx context.Context, service *Service, id identity.CommandID) (PreparedCommand, error) {
 		return admission.prepare(ctx, service, preparer, organization.DeletionPrepareRequest{Authentication: r.Authentication, CommandID: id, Key: spec.Key, OrganizationVersion: spec.OrganizationVersion, PlanDigest: r.PlanDigest, Reason: r.Reason, CorrelationID: r.CorrelationID, Proof: r.Proof}, network)
 	}
 	digest := plan.Digest()
 	fields := lifecycleOperationFields(organization.LifecycleOperationRequest{OrganizationID: spec.Key.OrganizationID, OrganizationVersion: spec.OrganizationVersion, Reason: r.Reason, Proof: r.Proof}, organization.LifecycleConfig{Version: s.config.Profile.Version, ProofAudience: s.config.Profile.ProofAudience})
-	fields = append(fields, text("deletion-cascade", string(spec.Key.CascadeID)), number("deletion-generation", spec.Key.Generation), text("deletion-plan", hex.EncodeToString(r.PlanDigest[:])), text("deletion-retained-plan", hex.EncodeToString(digest[:])))
+	fields = append(fields, text("deletion-cascade", string(spec.Key.CascadeID)), number("deletion-generation", spec.Key.Generation), text("deletion-plan", hex.EncodeToString(r.PlanDigest[:])), text("deletion-retained-plan", hex.EncodeToString(digest[:])),
+		// The retaining plan's actor and command enter the admission intent, so
+		// the kernel can copy them onto the admission's success audit.
+		text(deletionPlanActorField, string(retained.actor)), text(deletionPlanCommandField, string(retained.command)))
 	result, err := s.operations.keyedForPrincipal(ctx, r.Authentication.TenantID, r.IdempotencyKey, fields, network, p,
 		func(ctx context.Context) (identity.UserID, error) {
 			actor, _, err := s.observe(ctx, cited, &r.PlanDigest)
@@ -139,6 +142,9 @@ type deletionAdmissionInvocation struct {
 	input         *organization.DeletionPreparationInput
 	factorVersion uint64
 	command       identity.Command
+	// retained names the actor and command that retained the cited plan,
+	// read from the plan index with it.
+	retained retainedPlan
 }
 
 func (a *deletionAdmissionInvocation) prepare(ctx context.Context, service *Service, preparer *organization.DeletionPreparer, r organization.DeletionPrepareRequest, network string) (PreparedCommand, error) {
@@ -173,6 +179,8 @@ func (a *deletionAdmissionInvocation) prepare(ctx context.Context, service *Serv
 		text("deletion-cascade", string(spec.Key.CascadeID)), number("deletion-generation", spec.Key.Generation), text("deletion-plan", hex.EncodeToString(digest[:])),
 		text("deletion-archived-at", spec.ArchivedAt.UTC().Format(time.RFC3339Nano)), number("hold-version", in.Hold.Version), text("deletion-reason", in.Reason),
 		text("session-until", in.ValidUntil.UTC().Format(time.RFC3339Nano)),
+		// The kernel copies these onto the admission's success audit.
+		text(deletionPlanActorField, string(a.retained.actor)), text(deletionPlanCommandField, string(a.retained.command)),
 		{Name: "action-primary.actor-factor-version", Value: identity.FeatureValue{Kind: identity.FeatureUint64, Uint64: version}},
 		{Name: "action-primary.target-factor-version", Value: identity.FeatureValue{Kind: identity.FeatureUint64, Uint64: version}},
 	}
