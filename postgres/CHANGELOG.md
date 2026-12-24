@@ -13,7 +13,11 @@
   plan: an unknown key is `ErrForbidden`, and another digest, version or
   consumer manifest is a stale plan (`ErrConflict`). Any current owner can
   admit a retained plan with their own fresh delete proof. Apply the index
-  migration before using Retain or Admit.
+  migration before using Retain or Admit: `NewDeletionPlanService` now takes
+  a context and fails closed (`ErrUnavailable`) unless the index exists with
+  both guards enabled. Admission requires the plan's archive time to equal
+  the organization's own archive time under the row lock, so the
+  restoration window never rests on the index alone.
 
 - Native organization deletion admission. `DeletionCascadeMigrationSource`
   adds the append-only `organization.deletion_cascades` table, the

@@ -256,6 +256,16 @@ func (p *Contributor) admitDeletion(ctx context.Context, w kernel.Work, c native
 	if err != nil {
 		return err
 	}
+	// The restoration window runs from the organization's own archive time,
+	// read under the row lock, never from the plan index alone.
+	var archivedAt time.Time
+	rows, err = w.Query(ctx, `SELECT lifecycle_changed_at FROM organization.organizations WHERE tenant_id=$1 AND organization_id=$2 AND state='archived'`, string(b.TenantID), string(c.org.ID))
+	if err = one(rows, err, &archivedAt); err != nil {
+		return err
+	}
+	if !archivedAt.UTC().Equal(spec.ArchivedAt) {
+		return identity.ConflictError{}
+	}
 	if now.Before(spec.ArchivedAt.Add(in.RestoreWindow)) {
 		return identity.ConflictError{}
 	}

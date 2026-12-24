@@ -72,8 +72,10 @@ func (unavailableDeletionAdmission) ReadDeletionPlan(context.Context, organizati
 	return organization.DeletionPlanObservation{}, organization.ErrUnavailable
 }
 
-func NewDeletionPlanService(source *OperationService, c DeletionPlanConfig) (*DeletionPlanService, error) {
-	if source == nil || source.state == nil || c.Primary == nil || !c.Primary.Matches(string(organization.Delete), c.Profile.ProofAudience) {
+// The constructor reads the catalog once and fails closed (ErrUnavailable)
+// unless organization.deletion_plans exists with both of its guards.
+func NewDeletionPlanService(ctx context.Context, source *OperationService, c DeletionPlanConfig) (*DeletionPlanService, error) {
+	if ctx == nil || source == nil || source.state == nil || c.Primary == nil || !c.Primary.Matches(string(organization.Delete), c.Profile.ProofAudience) {
 		return nil, organization.ErrInvalidInput
 	}
 	state := source.state()
@@ -83,9 +85,24 @@ func NewDeletionPlanService(source *OperationService, c DeletionPlanConfig) (*De
 	if _, err := organization.NewDeletionPreparer(state.source.core, unavailableDeletionAdmission{}, c.Profile); err != nil {
 		return nil, organization.ErrInvalidInput
 	}
+	repository := state.source.participant.repository
+	bounded, cancel := context.WithTimeout(ctx, repository.maximum)
+	defer cancel()
+	var ready bool
+	if err := repository.pool.Raw().QueryRow(bounded, deletionPlanIndexReadySQL).Scan(&ready); err != nil {
+		return nil, storageError(bounded, err)
+	}
+	if !ready {
+		return nil, organization.ErrUnavailable
+	}
 	c.Profile.Consumers = slices.Clone(c.Profile.Consumers)
 	return &DeletionPlanService{operations: state, config: c}, nil
 }
+
+// The index table and both guard triggers from DeletionPlanIndexMigrationSource.
+const deletionPlanIndexReadySQL = `SELECT to_regclass('organization.deletion_plans') IS NOT NULL AND
+ (SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgrelid=to_regclass('organization.deletion_plans') AND NOT tgisinternal AND tgenabled<>'D'
+  AND tgname IN('organization_deletion_plan_guard','organization_deletion_plan_truncate_guard'))=2`
 
 // Retain acknowledges one immutable native input mapping. Its preparation
 // callback performs bounded current reads and envelope encryption only. No risk
@@ -191,6 +208,12 @@ func (s *DeletionPlanService) indexPlan(ctx context.Context, b identity.CommandB
 		strconv.FormatUint(spec.OrganizationVersion, 10), strconv.FormatUint(spec.ProfileVersion, 10), spec.ArchivedAt, spec.ConsumerManifestVersion,
 		digest[:], string(b.UserID), string(b.CommandID)).Scan(&stored)
 	if errors.Is(err, pgx.ErrNoRows) {
+		// A concurrent writer committed the row after this statement's
+		// snapshot: read it again with a new statement.
+		err = s.operations.source.participant.repository.pool.Raw().QueryRow(ctx, `SELECT plan_digest FROM organization.deletion_plans WHERE tenant_id=$1 AND organization_id=$2 AND cascade_id=$3 AND generation=$4::numeric`,
+			string(spec.Key.TenantID), string(spec.Key.OrganizationID), string(spec.Key.CascadeID), strconv.FormatUint(spec.Key.Generation, 10)).Scan(&stored)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
 		return organization.ErrConflict
 	}
 	if err != nil {
@@ -202,8 +225,9 @@ func (s *DeletionPlanService) indexPlan(ctx context.Context, b identity.CommandB
 	return nil
 }
 
-// The inserted row, or the row already indexed for this organization and key.
-// A key taken by another organization of the tenant returns no row.
+// The inserted row, or the row already indexed for this organization and key
+// as of the statement snapshot. A key taken by another organization of the
+// tenant returns no row, as does a row a concurrent writer committed later.
 const deletionPlanIndexSQL = `WITH inserted AS (
  INSERT INTO organization.deletion_plans(tenant_id,organization_id,cascade_id,generation,organization_version,profile_version,archived_at,consumer_manifest_version,plan_digest,actor_id,command_id,retained_at)
  VALUES($1,$2,$3,$4::numeric,$5::numeric,$6::numeric,$7,$8,$9,$10,$11,clock_timestamp()) ON CONFLICT DO NOTHING RETURNING plan_digest)

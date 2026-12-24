@@ -81,8 +81,18 @@ type deletionCase struct {
 // deletion plan.
 func archivedDeletionCase(t *testing.T, f *ownerFixture, elapsed bool, hold ...organization.OrganizationHoldChange) deletionCase {
 	t.Helper()
+	return archivedDeletionCaseWith(t, f, elapsed, nil, hold...)
+}
+
+// archivedDeletionCaseWith runs setup on the created organization before it
+// is archived.
+func archivedDeletionCaseWith(t *testing.T, f *ownerFixture, elapsed bool, setup func(tenant string), hold ...organization.OrganizationHoldChange) deletionCase {
+	t.Helper()
 	tenant := transferTenants["org-test-basic"]
 	f.create(t, tenant)
+	if setup != nil {
+		setup(tenant)
+	}
 	commitRole(t, f.orgFixture, lifecycleCommand(t, f, tenant, organization.Archive), nil)
 	if elapsed {
 		if _, err := f.pool.Raw().Exec(f.ctx, `UPDATE organization.organizations SET lifecycle_changed_at=clock_timestamp()-interval '31 days' WHERE tenant_id=$1 AND organization_id=$2`, tenant, string(metadataOrganization)); err != nil {

@@ -68,7 +68,7 @@ func nativeDeletionPlanService(t *testing.T, f *ownerFixture) *organizationpg.De
 	for _, consumer := range organization.OrganizationDeletionConsumers() {
 		profile.Consumers = append(profile.Consumers, organization.DeletionConsumerContract{ID: consumer, Version: 1})
 	}
-	s, err := organizationpg.NewDeletionPlanService(slugNativeOperationService(t, f.service), organizationpg.DeletionPlanConfig{Profile: profile, Primary: primary})
+	s, err := organizationpg.NewDeletionPlanService(f.ctx, slugNativeOperationService(t, f.service), organizationpg.DeletionPlanConfig{Profile: profile, Primary: primary})
 	if err != nil {
 		t.Fatal(err)
 	}

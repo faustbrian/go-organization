@@ -3,6 +3,7 @@
 package postgres_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -48,7 +49,7 @@ func driftedDeletionPlanService(t *testing.T, f *ownerFixture) *organizationpg.D
 	for i, consumer := range organization.OrganizationDeletionConsumers() {
 		profile.Consumers = append(profile.Consumers, organization.DeletionConsumerContract{ID: consumer, Version: uint64(1 + min(i, 1))})
 	}
-	s, err := organizationpg.NewDeletionPlanService(slugNativeOperationService(t, f.service), organizationpg.DeletionPlanConfig{Profile: profile, Primary: primary})
+	s, err := organizationpg.NewDeletionPlanService(f.ctx, slugNativeOperationService(t, f.service), organizationpg.DeletionPlanConfig{Profile: profile, Primary: primary})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,5 +134,251 @@ func TestDeletionAdmissionRefusesAStaleOrUnknownPlan(t *testing.T) {
 	}
 	if d.cascades(t) != 1 {
 		t.Fatal("the exact admission did not write one cascade")
+	}
+}
+
+// replicaExec runs one statement with the index guards bypassed, as a test
+// stand-in for a lost or tampered index write.
+func (d deletionCase) replicaExec(t *testing.T, statement string, args ...any) {
+	t.Helper()
+	tx, err := d.f.pool.Raw().Begin(d.f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(d.f.ctx)) }()
+	if _, err = tx.Exec(d.f.ctx, `SET LOCAL session_replication_role=replica`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec(d.f.ctx, statement, args...); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(d.f.ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func nativeDeletionProfile() organization.DeletionPreparationConfig {
+	profile := organization.DeletionPreparationConfig{Version: 1, ProofAudience: transferAudience, ConsumerManifestVersion: "native-plan-v1"}
+	for _, consumer := range organization.OrganizationDeletionConsumers() {
+		profile.Consumers = append(profile.Consumers, organization.DeletionConsumerContract{ID: consumer, Version: 1})
+	}
+	return profile
+}
+
+func TestDeletionAdmissionRequiresTheOrganizationsOwnArchiveTime(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d := archivedDeletionCase(t, f, false, organization.OrganizationHoldInitializeUnheld)
+	var archivedAt time.Time
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT archived_at FROM organization.deletion_plans WHERE tenant_id=$1`, d.tenant).Scan(&archivedAt); err != nil {
+		t.Fatal(err)
+	}
+	// A consistent forgery: an archive time past the restoration window with
+	// the digest of that forged plan, so only the organization row disagrees.
+	profile := nativeDeletionProfile()
+	forged, err := organization.NewDeletionPlan(organization.DeletionPlanSpec{Key: d.retain.Key, OrganizationVersion: d.retain.OrganizationVersion, ProfileVersion: 1, ArchivedAt: archivedAt.UTC().Add(-31 * 24 * time.Hour), ConsumerManifestVersion: profile.ConsumerManifestVersion, Consumers: profile.Consumers})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := forged.Digest()
+	spec, err := forged.Spec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.replicaExec(t, `UPDATE organization.deletion_plans SET archived_at=$2,plan_digest=$3 WHERE tenant_id=$1`, d.tenant, spec.ArchivedAt, digest[:])
+	if _, err := d.admitWith(t, nativeDeletionPlanService(t, f), "forged-archive-time", func(r *organizationpg.DeletionAdmissionRequest) { r.PlanDigest = digest }); !errors.Is(err, organization.ErrConflict) {
+		t.Fatal("a forged index archive time opened the restoration window", err)
+	}
+	if d.cascades(t) != 0 {
+		t.Fatal("the forged plan wrote a cascade")
+	}
+}
+
+func TestDeletionPlanIndexRetainSeesAConcurrentlyCommittedRow(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d := archivedDeletionCase(t, f, true, organization.OrganizationHoldInitializeUnheld)
+	var row [12]any
+	var generation, version, profileVersion, manifest, tenant, org, cascade, actor, command string
+	var archivedAt, retainedAt time.Time
+	var digest []byte
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT tenant_id,organization_id,cascade_id,generation::text,organization_version::text,profile_version::text,archived_at,consumer_manifest_version,plan_digest,actor_id,command_id,retained_at FROM organization.deletion_plans WHERE tenant_id=$1`, d.tenant).Scan(&tenant, &org, &cascade, &generation, &version, &profileVersion, &archivedAt, &manifest, &digest, &actor, &command, &retainedAt); err != nil {
+		t.Fatal(err)
+	}
+	row = [12]any{tenant, org, cascade, generation, version, profileVersion, archivedAt, manifest, digest, actor, command, retainedAt}
+	d.replicaExec(t, `DELETE FROM organization.deletion_plans WHERE tenant_id=$1`, d.tenant)
+	// A concurrent writer inserts the same row and commits only after the
+	// Retain retry's insert is waiting on it.
+	writer, err := f.pool.Raw().Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(context.WithoutCancel(f.ctx)) }()
+	if _, err = writer.Exec(f.ctx, `INSERT INTO organization.deletion_plans(tenant_id,organization_id,cascade_id,generation,organization_version,profile_version,archived_at,consumer_manifest_version,plan_digest,actor_id,command_id,retained_at) VALUES($1,$2,$3,$4::numeric,$5::numeric,$6::numeric,$7,$8,$9,$10,$11,$12)`, row[:]...); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.service.Retain(f.ctx, d.retain)
+		done <- err
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting int
+		if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*)::int FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%INSERT INTO organization.deletion_plans%'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatal("the Retain retry did not wait on the concurrent writer", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the Retain retry never waited on the concurrent writer")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err = writer.Commit(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal("a Retain retry racing an identical committed row failed", err)
+	}
+	if n, stored := d.indexed(t); n != 1 || string(stored) != string(d.digest[:]) {
+		t.Fatal("the racing writes did not leave exactly the retained plan", n)
+	}
+}
+
+func TestDeletionAdmissionAcceptsAnotherCurrentOwnerAndLinksTheRetainer(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d := archivedDeletionCaseWith(t, f, true, func(tenant string) {
+		f.add(t, tenant, "second", organization.RoleOwner, 1)
+	}, organization.OrganizationHoldInitializeUnheld)
+	var retainer, retainCommand string
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT actor_id,command_id FROM organization.deletion_plans WHERE tenant_id=$1`, d.tenant).Scan(&retainer, &retainCommand); err != nil {
+		t.Fatal(err)
+	}
+	if retainer != transferUser("owner") {
+		t.Fatal("the index did not record the retaining owner", retainer)
+	}
+	second := f.auth(d.tenant, "second")
+	result, err := d.admitWith(t, nativeDeletionPlanService(t, f), "second-owner", func(r *organizationpg.DeletionAdmissionRequest) {
+		r.Authentication = second
+		r.Proof = issueLifecycleProof(t, f.ctx, f.proofOwner, second, identity.UserID(transferUser("second")), 1, organization.Delete)
+	})
+	if err != nil || result.Receipt.Binding.ActorID != identity.ActorID(transferUser("second")) {
+		t.Fatal("another current owner could not admit the retained plan with their own proof", err)
+	}
+	// The admitted cascade joins its retained plan by key and digest, which
+	// names the retaining command and owner.
+	var admitter, joinedRetainer, joinedCommand string
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT c.command_id,p.actor_id,p.command_id FROM organization.deletion_cascades c JOIN organization.deletion_plans p USING(tenant_id,organization_id,cascade_id,generation,plan_digest,organization_version) WHERE c.tenant_id=$1`, d.tenant).Scan(&admitter, &joinedRetainer, &joinedCommand); err != nil {
+		t.Fatal("the admitted cascade does not join its retained plan", err)
+	}
+	if admitter != string(result.Receipt.Binding.CommandID) || joinedRetainer != retainer || joinedCommand != retainCommand {
+		t.Fatal("the cascade-to-plan join does not name the retainer", admitter, joinedRetainer, joinedCommand)
+	}
+}
+
+func TestDeletionPlanIndexRefusesAKeyOfAnotherOrganizationOrAnotherDigest(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d := archivedDeletionCase(t, f, true, organization.OrganizationHoldInitializeUnheld)
+	other, err := f.service.PrepareCreate(f.ctx, organization.CreateRequest{Authentication: f.auth(d.tenant, "owner"), CommandID: commandID(t), ID: "01ARZ3NDEKTSV4RRFFQ69G5FAW", Slug: "example-other", Name: "Other", CorrelationID: "organization-test"}, "127.0.0.1")
+	commitRole(t, f.orgFixture, other, err)
+	taken, err := organization.NewCascadeID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.pool.Raw().Exec(f.ctx, `INSERT INTO organization.deletion_plans(tenant_id,organization_id,cascade_id,generation,organization_version,profile_version,archived_at,consumer_manifest_version,plan_digest,actor_id,command_id,retained_at) VALUES($1,'01ARZ3NDEKTSV4RRFFQ69G5FAW',$2,1,1,1,clock_timestamp(),'native-plan-v1',$3,$4,$5,clock_timestamp())`, d.tenant, string(taken), d.digest[:], transferUser("owner"), string(commandID(t))); err != nil {
+		t.Fatal("index a plan key on the other organization", err)
+	}
+	retain := func(label string, mutate func(*organizationpg.DeletionPlanRequest)) error {
+		key, err := identity.NewIdempotencyKey([]byte("deletion-plan-retain-" + label))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := d.retain
+		r.IdempotencyKey = key
+		r.Proof = issueLifecycleProof(t, f.ctx, f.proofOwner, f.auth(d.tenant, "owner"), identity.UserID(transferUser("owner")), 1, organization.Delete)
+		mutate(&r)
+		_, err = d.service.Retain(f.ctx, r)
+		return err
+	}
+	if err := retain("cross-organization", func(r *organizationpg.DeletionPlanRequest) { r.Key.CascadeID = taken }); !errors.Is(err, organization.ErrConflict) {
+		t.Fatal("a plan key of another organization was indexed", err)
+	}
+	// Placing the hold advances the organization version, so the same plan
+	// key now yields another digest.
+	holds := organizationHoldNativeOwner(t, f, true)
+	if _, err := holds.Change(f.ctx, organizationHoldRequest(t, f.auth(d.tenant, organizationHoldPrivacyAdmin), readOrganizationHold(t, f, holds).Record, organization.OrganizationHoldPlace, "deletion-hold-place"), "127.0.0.1"); err != nil {
+		t.Fatal("place the hold", err)
+	}
+	current := lifecycleSnapshot(t, f, d.tenant)
+	if err := retain("other-digest", func(r *organizationpg.DeletionPlanRequest) { r.OrganizationVersion = current.Organization.Version }); !errors.Is(err, organization.ErrConflict) {
+		t.Fatal("the same plan key was indexed with another digest", err)
+	}
+	if n, stored := d.indexed(t); n != 1 || string(stored) != string(d.digest[:]) {
+		t.Fatal("a refused plan changed the index", n)
+	}
+}
+
+func TestDeletionAdmissionAnswersNonOwnersIdenticallyForKnownAndUnknownKeys(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d := archivedDeletionCaseWith(t, f, true, func(tenant string) {
+		f.add(t, tenant, "member", organization.RoleMember, 1)
+	}, organization.OrganizationHoldInitializeUnheld)
+	unknown, err := organization.NewCascadeID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := nativeDeletionPlanService(t, f)
+	for _, caller := range []string{"member", "outsider"} {
+		auth := f.auth(d.tenant, caller)
+		_, known := d.admitWith(t, service, caller+"-known", func(r *organizationpg.DeletionAdmissionRequest) { r.Authentication = auth })
+		_, absent := d.admitWith(t, service, caller+"-unknown", func(r *organizationpg.DeletionAdmissionRequest) {
+			r.Authentication = auth
+			r.Key.CascadeID = unknown
+		})
+		if known == nil || absent == nil || known.Error() != absent.Error() || errors.Is(known, organization.ErrForbidden) != errors.Is(absent, organization.ErrForbidden) {
+			t.Fatal("a non-owner can tell a known plan key from an unknown one", caller, known, absent)
+		}
+		if caller == "member" && !errors.Is(known, organization.ErrForbidden) {
+			t.Fatal("a member was not refused as forbidden", known)
+		}
+	}
+	if d.cascades(t) != 0 {
+		t.Fatal("a non-owner wrote a cascade")
+	}
+}
+
+func newDeletionPlanServiceError(t *testing.T, f *ownerFixture) error {
+	t.Helper()
+	primary, err := passwordpg.NewActionPrimarySource(f.proofOwner, passwordpg.ActionPrimaryConfig{Action: string(organization.Delete), Audience: transferAudience, MaximumAge: 15 * time.Minute, Transport: session.CredentialBearer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = organizationpg.NewDeletionPlanService(f.ctx, slugNativeOperationService(t, f.service), organizationpg.DeletionPlanConfig{Profile: nativeDeletionProfile(), Primary: primary})
+	return err
+}
+
+func TestDeletionPlanServiceFailsClosedWithoutTheIndex(t *testing.T) {
+	const archiveRestoreProfile, selectedDeletionProofTarget = true, true
+	bare := newOwnerFixture(t, archiveRestoreProfile, selectedDeletionProofTarget)
+	if err := newDeletionPlanServiceError(t, bare); !errors.Is(err, organization.ErrUnavailable) {
+		t.Fatal("the deletion plan service started without its index", err)
+	}
+}
+
+func TestDeletionPlanServiceFailsClosedWithADisabledIndexGuard(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	if err := newDeletionPlanServiceError(t, f); err != nil {
+		t.Fatal("the deletion plan service refused its guarded index", err)
+	}
+	if _, err := f.pool.Raw().Exec(f.ctx, `ALTER TABLE organization.deletion_plans DISABLE TRIGGER organization_deletion_plan_truncate_guard`); err != nil {
+		t.Fatal(err)
+	}
+	if err := newDeletionPlanServiceError(t, f); !errors.Is(err, organization.ErrUnavailable) {
+		t.Fatal("the deletion plan service started with a disabled index guard", err)
 	}
 }
