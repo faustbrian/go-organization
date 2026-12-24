@@ -114,7 +114,7 @@ func (s *Service) activeTeamCaller(ctx context.Context, req organization.TeamAct
 	binding := identity.CommandBinding{TenantID: spec.TenantID, UserID: spec.UserID, ActorID: identity.ActorID(spec.UserID), ActorKind: authorization.SubjectUser, RecordID: spec.SessionID}
 	// This explicit native profile rejects unsupported organization/browser or
 	// factor combinations; a structural vector is never substitute authority.
-	if _, _, _, err := sessionpg.OriginalOrganizationPasswordSessionAdmission(s.participant.config.Profile, original.Session, binding); err != nil {
+	if _, _, _, err := originalOrganizationSessionAdmission(s.participant.config, original.Session, binding); err != nil {
 		return session.GetResult{}, session.SessionSpec{}, organization.ErrForbidden
 	}
 	csrf := session.CSRFBinding{TenantID: spec.TenantID, SessionID: spec.SessionID, SessionVersion: spec.Version}

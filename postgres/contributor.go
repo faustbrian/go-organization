@@ -186,7 +186,11 @@ func NewContributor(repository *Repository, c ContributorConfig) (*Contributor, 
 	}
 	if c.ActiveOrganization {
 		var err error
-		participant.selection, err = sessionpg.NewOrganizationSelectionEffect(c.Session, sessionpg.OrganizationPasswordSessionAdmission{Profile: c.Profile, Authority: repository})
+		newEffect := sessionpg.NewOrganizationSelectionEffect
+		if c.MFAPassword {
+			newEffect = sessionpg.NewOrganizationMFASelectionEffect
+		}
+		participant.selection, err = newEffect(c.Session, sessionpg.OrganizationPasswordSessionAdmission{Profile: c.Profile, Authority: repository})
 		if err != nil {
 			return nil, organization.ErrInvalidInput
 		}

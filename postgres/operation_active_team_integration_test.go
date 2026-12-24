@@ -40,7 +40,7 @@ func (p activeTeamOperationPolicy) Decide(ctx context.Context, c authorization.D
 	return p.original.Decide(ctx, c)
 }
 
-func activeTeamNativeService(t *testing.T, f *activeOrganizationFixture) (*organizationpg.Service, *organizationpg.OperationService, *session.SessionService, *sessionpg.Repository) {
+func activeTeamNativeService(t *testing.T, f *activeOrganizationFixture, passwordTOTP ...bool) (*organizationpg.Service, *organizationpg.OperationService, *session.SessionService, *sessionpg.Repository) {
 	t.Helper()
 	for _, source := range []struct {
 		namespace string
@@ -75,15 +75,24 @@ func activeTeamNativeService(t *testing.T, f *activeOrganizationFixture) (*organ
 		t.Fatal(err)
 	}
 	teams := organization.TeamConfig{Version: 1, MaximumTeams: 100, MaximumMembers: 100}
+	mfa := len(passwordTOTP) == 1 && passwordTOTP[0]
 	participant, err := organizationpg.NewContributor(repository, organizationpg.ContributorConfig{
 		Session: sessionpg.Config{Schema: "session_store", MaximumDuration: time.Second}, Profile: f.profile, LookupKeys: map[uint32]session.DigestKey{11: f.lookup},
 		PolicyID: "organization", PolicyVersion: 9, MaximumMembers: 100, MaximumPerUser: 100, MaximumPerTenant: 1000, Teams: teams, ActiveTeam: &organizationpg.ActiveTeamConfig{CSRFKey: csrf},
+		MFAPassword: mfa,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cookieSessions, err := sessionpg.NewSessionService(f.pool, sessionpg.SessionServiceConfig{Repository: sessionpg.Config{Schema: "session_store", MaximumDuration: time.Second}, Profile: f.profile,
-		Validation: session.ServiceConfig{Profile: session.StorageStatefulOpaque, Audience: f.profile.Audience, Clock: clock.System{}, MaximumDuration: 2 * time.Second, ClockUncertainty: time.Millisecond, LookupKeys: []session.DigestKey{f.lookup}}})
+	validation := session.ServiceConfig{Profile: session.StorageStatefulOpaque, Audience: f.profile.Audience, Clock: clock.System{}, MaximumDuration: 2 * time.Second, ClockUncertainty: time.Millisecond, LookupKeys: []session.DigestKey{f.lookup}}
+	var cookieSessions *session.SessionService
+	if mfa {
+		profile := f.profile
+		cookieSessions, err = sessionpg.NewSelectedSessionService(f.pool, sessionpg.SelectedSessionServiceConfig{Repository: sessionpg.Config{Schema: "session_store", MaximumDuration: time.Second}, Validation: validation,
+			Admission: sessionpg.SelectedSessionAdmissionConfig{SingleFactor: sessionpg.SingleFactorSessionAdmissionConfig{Verified: &profile}, MFAPassword: &profile}})
+	} else {
+		cookieSessions, err = sessionpg.NewSessionService(f.pool, sessionpg.SessionServiceConfig{Repository: sessionpg.Config{Schema: "session_store", MaximumDuration: time.Second}, Profile: f.profile, Validation: validation})
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +119,7 @@ func activeTeamNativeService(t *testing.T, f *activeOrganizationFixture) (*organ
 		t.Fatal(err)
 	}
 	c.Core.Teams, c.Authorization, c.Registry, c.Coordinator, c.TeamSelectionSessions = teams, policy, registry, coordinator, cookieSessions
+	c.Core.MFAPassword = mfa
 	service, err := organizationpg.NewService(participant, c)
 	if err != nil {
 		t.Fatal(err)

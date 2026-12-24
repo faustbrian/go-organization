@@ -48,7 +48,7 @@ func (p *Contributor) decodeActiveTeamSelection(spec identity.FeatureCommandSpec
 	if err != nil {
 		return bad()
 	}
-	if _, _, _, err := sessionpg.OriginalOrganizationPasswordSessionAdmission(p.config.Profile, intent.Source, spec.Binding); err != nil {
+	if _, _, _, err := originalOrganizationSessionAdmission(p.config, intent.Source, spec.Binding); err != nil {
 		return bad()
 	}
 	csrf, err := intent.Source.CSRFState().Bindings()
@@ -142,7 +142,7 @@ func (p *Contributor) requireActiveTeamSelectionSource(ctx context.Context, w ke
 	if err != nil || digest.KeyVersion != original.Lookup.KeyVersion || subtle.ConstantTimeCompare(digest.Sum[:], original.Lookup.Sum[:]) != 1 {
 		return identity.ForbiddenError{}
 	}
-	directory, credential, policy, err := sessionpg.OriginalOrganizationPasswordSessionAdmission(p.config.Profile, c.original, c.spec.Binding)
+	directory, credential, policy, err := originalOrganizationSessionAdmission(p.config, c.original, c.spec.Binding)
 	if err != nil {
 		return identity.ForbiddenError{}
 	}
@@ -153,6 +153,9 @@ func (p *Contributor) requireActiveTeamSelectionSource(ctx context.Context, w ke
 		return err
 	}
 	if err := w.RequireActiveActorAuthorization(ctx, p, policy); err != nil {
+		return err
+	}
+	if err := requireActorSessionFactor(ctx, w, p, c.original, c.spec.Binding.UserID); err != nil {
 		return err
 	}
 	// This operation never updates a session. Retain the native session/family

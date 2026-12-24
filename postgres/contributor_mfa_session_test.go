@@ -156,14 +156,12 @@ func TestUnknownMFAMethodCannotFormASession(t *testing.T) {
 }
 
 func TestMFAPasswordRefusesSingleFactorProfiles(t *testing.T) {
-	if mfaPasswordProfileConflict(ContributorConfig{MFAPassword: true}) || mfaPasswordProfileConflict(ContributorConfig{ActiveOrganization: true, ActiveTeam: &ActiveTeamConfig{}}) {
+	if mfaPasswordProfileConflict(ContributorConfig{MFAPassword: true}) || mfaPasswordProfileConflict(ContributorConfig{ActiveOrganization: true, ActiveTeam: &ActiveTeamConfig{}}) || mfaPasswordProfileConflict(ContributorConfig{MFAPassword: true, ActiveOrganization: true, ActiveTeam: &ActiveTeamConfig{}}) {
 		t.Fatal("a compatible profile was refused")
 	}
 	for name, c := range map[string]ContributorConfig{
-		"active organization": {MFAPassword: true, ActiveOrganization: true},
-		"active team":         {MFAPassword: true, ActiveTeam: &ActiveTeamConfig{}},
-		"owner transfer":      {MFAPassword: true, OwnerTransferPrimary: &passwordpg.ActionPrimarySource{}},
-		"lifecycle":           {MFAPassword: true, Lifecycle: organization.LifecycleConfig{Version: 1}},
+		"owner transfer": {MFAPassword: true, OwnerTransferPrimary: &passwordpg.ActionPrimarySource{}},
+		"lifecycle":      {MFAPassword: true, Lifecycle: organization.LifecycleConfig{Version: 1}},
 	} {
 		if !mfaPasswordProfileConflict(c) {
 			t.Fatal("MFAPassword combined with a single-factor profile", name)
@@ -196,5 +194,31 @@ func TestMFAPasswordAdmitsTOTPOwnerProfiles(t *testing.T) {
 	}
 	if !validTOTPPrimaries(ContributorConfig{}) {
 		t.Fatal("no TOTP profile was refused")
+	}
+}
+
+func TestOriginalOrganizationSessionAdmissionSelectsTOTPOnlyWhenSelected(t *testing.T) {
+	config, single, completed, binding := mfaActorSessionFixture(t, "totp")
+	binding.RecordID = "session-a"
+	for _, selected := range []bool{false, true} {
+		config.MFAPassword = selected
+		if _, _, _, err := originalOrganizationSessionAdmission(config, single, binding); err != nil {
+			t.Fatal("single-factor password session denied", selected, err)
+		}
+	}
+	config.MFAPassword = false
+	if _, _, _, err := originalOrganizationSessionAdmission(config, completed, binding); !errors.As(err, new(identity.ForbiddenError)) {
+		t.Fatal("password/TOTP session entered organization selection without the opt-in", err)
+	}
+	config.MFAPassword = true
+	if _, credential, _, err := originalOrganizationSessionAdmission(config, completed, binding); err != nil || credential == (kernel.CredentialAdmission{}) {
+		t.Fatal("selected password/TOTP session denied organization selection", err)
+	}
+	for _, method := range []string{"otp", "recovery-code"} {
+		config, _, other, binding := mfaActorSessionFixture(t, method)
+		config.MFAPassword = true
+		if _, _, _, err := originalOrganizationSessionAdmission(config, other, binding); err == nil {
+			t.Fatal("non-TOTP MFA session entered organization selection", method)
+		}
 	}
 }

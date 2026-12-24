@@ -43,10 +43,24 @@ func requireActorSessionFactor(ctx context.Context, w kernel.Work, owner kernel.
 }
 
 // mfaPasswordProfileConflict reports MFAPassword combined with a profile that
-// stays single-factor: active organization, active team, and owner transfer
-// or lifecycle without their TOTP profiles.
+// stays single-factor: owner transfer or lifecycle without their TOTP
+// profiles. Active organization and active team admit password/TOTP sessions.
 func mfaPasswordProfileConflict(c ContributorConfig) bool {
-	return c.MFAPassword && (c.ActiveOrganization || c.ActiveTeam != nil || c.OwnerTransferPrimary != nil && c.OwnerTransferTOTPPrimary == nil || c.Lifecycle.Version != 0 && (c.ArchiveTOTPPrimary == nil || c.RestoreTOTPPrimary == nil))
+	return c.MFAPassword && (c.OwnerTransferPrimary != nil && c.OwnerTransferTOTPPrimary == nil || c.Lifecycle.Version != 0 && (c.ArchiveTOTPPrimary == nil || c.RestoreTOTPPrimary == nil))
+}
+
+// originalOrganizationSessionAdmission derives the original expectations of a
+// session that may hold a selected organization. A single-factor password
+// session uses the organization password profile; a completed password/TOTP
+// bearer or cookie session needs MFAPassword. Other MFA sessions deny. No IO.
+func originalOrganizationSessionAdmission(c ContributorConfig, record session.Session, b identity.CommandBinding) (kernel.DirectoryAuthorityAdmission, kernel.CredentialAdmission, kernel.UserAuthorizationAdmission, error) {
+	if record.MFAAuthentication() == (session.MFAAuthentication{}) {
+		return sessionpg.OriginalOrganizationPasswordSessionAdmission(c.Profile, record, b)
+	}
+	if !c.MFAPassword {
+		return kernel.DirectoryAuthorityAdmission{}, kernel.CredentialAdmission{}, kernel.UserAuthorizationAdmission{}, identity.ForbiddenError{}
+	}
+	return sessionpg.OriginalOrganizationMFAPasswordSessionAdmission(c.Profile, record, b)
 }
 
 // validTOTPPrimaries requires each TOTP profile to be a TOTP source for its

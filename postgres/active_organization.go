@@ -114,7 +114,7 @@ func (p *Contributor) decodeActiveOrganization(spec identity.FeatureCommandSpec)
 			return bad()
 		}
 	}
-	if _, _, _, err := sessionpg.OriginalOrganizationPasswordSessionAdmission(p.config.Profile, c.Source, spec.Binding); err != nil {
+	if _, _, _, err := originalOrganizationSessionAdmission(p.config, c.Source, spec.Binding); err != nil {
 		return bad()
 	}
 	if _, err := c.Source.CSRFState().Bindings(); err == nil {

@@ -7,7 +7,6 @@ import (
 	identity "github.com/faustbrian/go-identity"
 	kernel "github.com/faustbrian/go-identity/postgres"
 	"github.com/faustbrian/go-identity/session"
-	sessionpg "github.com/faustbrian/go-identity/session/postgres"
 	organization "github.com/faustbrian/go-organization"
 )
 
@@ -33,7 +32,7 @@ func (s *Service) activeRecoverySession(ctx context.Context, a organization.Auth
 	}
 	// The session owner requires a verified password proof at exactly
 	// single-factor assurance, using the same proof type as the session.
-	if _, _, _, err := sessionpg.OriginalOrganizationPasswordSessionAdmission(s.participant.config.Profile, current.Session, b); err != nil {
+	if _, _, _, err := originalOrganizationSessionAdmission(s.participant.config, current.Session, b); err != nil {
 		return session.GetResult{}, session.SessionSpec{}, organization.ErrForbidden
 	}
 	return current, spec, nil

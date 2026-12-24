@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `ContributorConfig.MFAPassword` now combines with `ActiveOrganization`
+  and `ActiveTeam`. Organization selection uses the session MFA selection
+  effect, which fences the session's TOTP factor generation in Work, and
+  active team selection fences it beside the actor's password and policy.
+  The session graph must select `OrganizationMFAPassword` and install
+  `OrganizationMFAPasswordRecordMigrationSource`.
+
 - A single-factor owner may transfer ownership to a TOTP-enrolled member:
   Work fences the target's factor generation enrolled or not.
 
