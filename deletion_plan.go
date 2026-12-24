@@ -15,8 +15,17 @@ import (
 // deletion. The native owner must separately admit and execute the exact plan.
 const Delete Operation = "identity.organization.delete"
 
+// RetainDeletionPlan selects retention of the original deletion plan that Delete
+// cites. It has its own request-key route, so one request key may serve a
+// plan and its admission. It admits no deletion and executes no command.
+const RetainDeletionPlan Operation = "identity.organization.deletion-plan"
+
 func deletionOperation() identity.FeatureOperation {
 	return identity.FeatureOperation{Owner: "organization", OperationID: string(Delete), SchemaID: "organization-deletion", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
+}
+
+func deletionPlanOperation() identity.FeatureOperation {
+	return identity.FeatureOperation{Owner: "organization", OperationID: string(RetainDeletionPlan), SchemaID: "organization-deletion-plan", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
 }
 
 // DeletionRestoreWindow and DeletionTombstoneLifetime are the explicit v1

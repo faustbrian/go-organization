@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `RetainDeletionPlan`, the identity.organization.deletion-plan operation
+  that retains the plan `Delete` cites. It has its own descriptor and
+  request-key route, so one request key may serve a plan and its admission.
+
 - `DeletionPlanObservation.Hold` replaces `LegalHold`: deletion preparation
   carries the organization's legal-hold record into `DeletionPreparationInput`,
   and the native owner refuses a placed hold (`ErrForbidden`) or an
