@@ -294,6 +294,16 @@ func TestDeletionAdmissionAcceptsAnotherCurrentOwnerAndLinksTheRetainer(t *testi
 	if admitter != string(result.Receipt.Binding.CommandID) || joinedRetainer != retainer || joinedCommand != retainCommand {
 		t.Fatal("the cascade-to-plan join does not name the retainer", admitter, joinedRetainer, joinedCommand)
 	}
+	// The admission's own audit names the retaining owner and command, not
+	// the second owner who admitted it.
+	var planActor, planCommand string
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT coalesce(convert_from(canonical_record,'UTF8')::jsonb #>> '{attributes,deletion.plan_actor}',''),coalesce(convert_from(canonical_record,'UTF8')::jsonb #>> '{attributes,deletion.plan_command}','') FROM audit.records
+ WHERE action='identity.organization.delete' AND convert_from(canonical_record,'UTF8')::jsonb #>> '{attributes,command.id}'=$1`, string(result.Receipt.Binding.CommandID)).Scan(&planActor, &planCommand); err != nil {
+		t.Fatal("read the admission audit", err)
+	}
+	if planActor != retainer || planActor == transferUser("second") || planCommand != retainCommand {
+		t.Fatal("the admission audit did not name the retainer apart from the admitter", planActor, planCommand)
+	}
 }
 
 func TestDeletionPlanIndexRefusesAKeyOfAnotherOrganizationOrAnotherDigest(t *testing.T) {

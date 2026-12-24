@@ -171,6 +171,12 @@ func (s *DeletionPlanService) original(ctx context.Context, r DeletionPlanReques
 	if err != nil {
 		return DeletionPlanCustody{}, false, err
 	}
+	// The retaining actor becomes the admission audit's deletion.plan_actor,
+	// which must be an audit-safe ID; a plan is append-only, so one retained
+	// by any other actor could never be admitted. Refuse it before retaining.
+	if mode == retainDeletionPlan && !auditSafeActor(actor) {
+		return DeletionPlanCustody{}, false, organization.ErrInvalidInput
+	}
 	intent, err := s.intent(r)
 	if err != nil {
 		return DeletionPlanCustody{}, false, err
@@ -266,6 +272,20 @@ LIMIT 1`
 // version with the cited digest, which covers its cascade key, and rebuilds
 // it with the current profile's consumers. No such row, or a rebuilt digest
 // that differs, is a stale or unknown plan (ErrConflict).
+// auditSafeActor reports whether actor fits the kernel's SafeID audit
+// attribute syntax: 1 to 64 bytes of [A-Za-z0-9_-].
+func auditSafeActor(actor identity.UserID) bool {
+	if len(actor) == 0 || len(actor) > 64 {
+		return false
+	}
+	for _, c := range []byte(actor) {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 // retainedPlan names the actor and command that retained an indexed plan.
 type retainedPlan struct {
 	actor   identity.UserID
