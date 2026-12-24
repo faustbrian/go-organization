@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `Config.Passkey` authenticates passkey sessions and completed
+  passkey/TOTP sessions for membership and invitation operations; the native
+  adapter fences their passkey mapping and factor generation in Work. Team
+  selection, active organization selection, owner transfer and lifecycle
+  still refuse passkey sessions.
+
 - Add `DeletionWaiverPreparer` and `DeletionWaiverOperation`, the privacy
   administrator's waiver of an external consumer's unsupported external
   delete. It reuses the legal-hold profile's membership-free, tenant-bound
@@ -25,6 +31,7 @@
   its operation ID is the reconciler's exact authorization action on the
   organization resource. `DeletionClosedEvent` is its single lifecycle event
   for both the deleted and the held-archived outcome.
+||||||| parent of 7ba9811 (feat: admit passkey sessions with Config.Passkey)
 
 - With `Config.MFAPassword`, the active organization service also admits a
   completed password/TOTP session for selecting, clearing and reading the

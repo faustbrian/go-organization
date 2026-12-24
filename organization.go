@@ -248,6 +248,13 @@ type Config struct {
 	// read check alone grants nothing. OTP and recovery-code MFA sessions,
 	// organization-scoped and passkey sessions stay denied.
 	MFAPassword bool
+	// Passkey also authenticates passkey sessions, and completed
+	// passkey/TOTP sessions, for membership and invitation operations. The
+	// native adapter must fence the session's passkey mapping and factor
+	// generation in its protected Work; this read check alone grants nothing.
+	// Team selection, active organization selection, owner transfer and
+	// lifecycle still refuse passkey sessions.
+	Passkey bool
 }
 
 // Service owns bounded authentication and pure policy/preparation, not durable
@@ -836,11 +843,34 @@ func (s *Service) authenticate(ctx context.Context, a Authentication) (session.G
 		return session.GetResult{}, "", ErrForbidden
 	}
 	authority, err := spec.Authority.Bindings()
+	if err != nil || authority.Organization.Present {
+		return session.GetResult{}, "", ErrForbidden
+	}
+	if authority.Passkey.Present || spec.Authentication.Proof.Method == "passkey" {
+		if !s.passkeySession(observed.Session, spec, authority) {
+			return session.GetResult{}, "", ErrForbidden
+		}
+		return observed, spec.UserID, nil
+	}
 	// This deliberately supported first profile never strips unselected owners.
-	if err != nil || authority.Organization.Present || authority.Passkey.Present || authority.Factor.Present && !s.mfaPasswordSession(observed.Session, spec) {
+	if authority.Factor.Present && !s.mfaPasswordSession(observed.Session, spec) {
 		return session.GetResult{}, "", ErrForbidden
 	}
 	return observed, spec.UserID, nil
+}
+
+// passkeySession reports a phishing-resistant passkey session, or a completed
+// passkey/TOTP one, when the configuration selects passkeys.
+func (s *Service) passkeySession(record session.Session, spec session.SessionSpec, authority session.AuthoritySnapshotSpec) bool {
+	p := spec.Authentication.Proof
+	if !s.config.Passkey || p.Method != "passkey" || p.Assurance != proofauthentication.AssurancePhishingResistant || !authority.Passkey.Present || !authority.Factor.Present {
+		return false
+	}
+	if record.MFAAuthentication() == (session.MFAAuthentication{}) {
+		return p.Purpose == "session-issue"
+	}
+	factor, err := record.MFAAuthentication().Bindings()
+	return err == nil && factor.Method == "totp" && p.Purpose == session.PasskeyMFAPrimaryPurpose
 }
 
 // mfaPasswordSession reports a completed password/TOTP session when the
