@@ -20,14 +20,16 @@ import (
 )
 
 // DeletionAdmissionRequest admits the deletion of one archived organization
-// against a plan retained earlier with Retain. Plan is that original Retain
-// request, unchanged, including its original proof projection: it locates
-// the retained plan custody. Proof is a fresh delete-action password proof
-// that admission consumes. IdempotencyKey must differ from the Retain key.
+// against a plan retained earlier with Retain. Key, OrganizationVersion and
+// PlanDigest cite that plan exactly as Retain returned it; admission locates
+// it in the deletion plan index, so the retaining request and its proof are
+// not needed. Proof is a fresh delete-action password proof that admission
+// consumes. IdempotencyKey must differ from the Retain key.
 type DeletionAdmissionRequest struct {
 	Authentication        organization.Authentication
 	IdempotencyKey        identity.IdempotencyKey
-	Plan                  DeletionPlanRequest
+	Key                   organization.DeletionPlanKey
+	OrganizationVersion   uint64
 	PlanDigest            organization.DeletionPlanDigest
 	Proof                 auth.ReauthenticationProof
 	Reason, CorrelationID string
@@ -38,25 +40,30 @@ type DeletionAdmissionRequest struct {
 // at the plan's version, its current owner, an elapsed restoration window, no
 // existing deletion cascade and an Unheld legal hold equal to the prepared
 // one, consumes the proof, advances the organization version and writes the
-// deletion cascade row with audit and outbox. A placed hold is an audited
-// terminal refusal (ErrForbidden); an uninitialized hold is an audited
-// terminal refusal with ErrHoldUninitialized, until the privacy administrator
-// runs OrganizationHoldService.Change with OrganizationHoldInitializeUnheld.
+// deletion cascade row with audit and outbox. The cited plan must be indexed
+// with the same version and digest, and must rebuild to that digest under the
+// current profile; otherwise it is a stale plan (ErrConflict). An unknown
+// plan key is ErrForbidden. A placed hold is an audited terminal refusal
+// (ErrForbidden); an uninitialized hold is an audited terminal refusal with
+// ErrHoldUninitialized, until the privacy administrator runs
+// OrganizationHoldService.Change with OrganizationHoldInitializeUnheld.
 // A same-key retry returns the original receipt or refusal. The organization
 // stays archived: the cascade row is the deletion-pending state, and terminal
 // closure is separate.
 func (s *DeletionPlanService) Admit(ctx context.Context, r DeletionAdmissionRequest, network string) (organization.StoreResult, error) {
-	if ctx == nil || s == nil || s.operations == nil || r.PlanDigest == (organization.DeletionPlanDigest{}) || !validLifecycleCode(r.Reason) || !scope(r.CorrelationID) || r.Authentication.TenantID != r.Plan.Authentication.TenantID {
+	if ctx == nil || s == nil || s.operations == nil || r.PlanDigest == (organization.DeletionPlanDigest{}) || !validLifecycleCode(r.Reason) || !scope(r.CorrelationID) || r.Key.Validate() != nil || r.Key.TenantID != r.Authentication.TenantID || r.OrganizationVersion == 0 || r.OrganizationVersion == ^uint64(0) {
 		return organization.StoreResult{}, organization.ErrInvalidInput
 	}
-	custody, found, err := s.readAdmittedOriginal(ctx, r.Plan, r.PlanDigest)
-	if err != nil {
+	cited := DeletionPlanRequest{Authentication: r.Authentication, Key: r.Key, OrganizationVersion: r.OrganizationVersion, CorrelationID: r.CorrelationID}
+	bounded, cancel := context.WithTimeout(ctx, s.operations.source.config.Core.MaximumDuration)
+	// The owner and delete-policy check comes first, so the index answers
+	// nothing to a caller who may not delete this organization.
+	if _, _, err := s.observe(bounded, cited, &r.PlanDigest); err != nil {
+		cancel()
 		return organization.StoreResult{}, err
 	}
-	if !found {
-		return organization.StoreResult{}, organization.ErrForbidden
-	}
-	_, plan, err := custody.Original()
+	plan, err := s.indexedPlan(bounded, r.Key, r.OrganizationVersion, r.PlanDigest)
+	cancel()
 	if err != nil {
 		return organization.StoreResult{}, err
 	}
@@ -80,7 +87,7 @@ func (s *DeletionPlanService) Admit(ctx context.Context, r DeletionAdmissionRequ
 	fields = append(fields, text("deletion-cascade", string(spec.Key.CascadeID)), number("deletion-generation", spec.Key.Generation), text("deletion-plan", hex.EncodeToString(r.PlanDigest[:])), text("deletion-retained-plan", hex.EncodeToString(digest[:])))
 	result, err := s.operations.keyedForPrincipal(ctx, r.Authentication.TenantID, r.IdempotencyKey, fields, network, p,
 		func(ctx context.Context) (identity.UserID, error) {
-			actor, _, err := s.observe(ctx, r.Plan, &r.PlanDigest)
+			actor, _, err := s.observe(ctx, cited, &r.PlanDigest)
 			return actor, err
 		},
 		func(ctx context.Context, service *Service, binding identity.CommandBinding) (organization.StoreResult, error) {
@@ -288,8 +295,8 @@ FROM organization.organizations o JOIN organization.deletion_cascades d USING(te
 }
 
 // deletionAdmissionReader is the native DeletionPlanReader for one admission:
-// it serves the plan retained in request-key custody, never one inferred from
-// caller input, with the organization's current primary state, owner, legal
+// it serves the plan read from the deletion plan index under the cited key
+// and digest, never one built from caller input alone, with the organization's current primary state, owner, legal
 // hold and any deletion cascade.
 type deletionAdmissionReader struct {
 	repository *Repository

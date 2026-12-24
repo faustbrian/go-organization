@@ -54,7 +54,11 @@ func deletionAdmissionFixture(t *testing.T) *ownerFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner, err := migrations.NewRunner(migrationList(append(append(history[len(f.history):], holds...), cascades...)), backend)
+	plans, err := (organizationpg.DeletionPlanIndexMigrationSource{Version: 350}).Load(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := migrations.NewRunner(migrationList(append(append(append(history[len(f.history):], holds...), cascades...), plans...)), backend)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +131,7 @@ func (d deletionCase) admit(t *testing.T, label string) (organization.StoreResul
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := organizationpg.DeletionAdmissionRequest{Authentication: d.f.auth(d.tenant, "owner"), IdempotencyKey: key, Plan: d.retain, PlanDigest: d.digest, Proof: issueLifecycleProof(t, d.f.ctx, d.f.proofOwner, d.f.auth(d.tenant, "owner"), identity.UserID(transferUser("owner")), 1, organization.Delete), Reason: "maintenance", CorrelationID: "deletion-admit"}
+	r := organizationpg.DeletionAdmissionRequest{Authentication: d.f.auth(d.tenant, "owner"), IdempotencyKey: key, Key: d.retain.Key, OrganizationVersion: d.retain.OrganizationVersion, PlanDigest: d.digest, Proof: issueLifecycleProof(t, d.f.ctx, d.f.proofOwner, d.f.auth(d.tenant, "owner"), identity.UserID(transferUser("owner")), 1, organization.Delete), Reason: "maintenance", CorrelationID: "deletion-admit"}
 	return nativeDeletionPlanService(t, d.f).Admit(d.f.ctx, r, "127.0.0.1")
 }
 
@@ -148,7 +152,7 @@ func TestDeletionAdmissionAdmitsAnUnheldOrganizationOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := organizationpg.DeletionAdmissionRequest{Authentication: f.auth(d.tenant, "owner"), IdempotencyKey: key, Plan: d.retain, PlanDigest: d.digest, Proof: issueLifecycleProof(t, f.ctx, f.proofOwner, f.auth(d.tenant, "owner"), identity.UserID(transferUser("owner")), 1, organization.Delete), Reason: "maintenance", CorrelationID: "deletion-admit"}
+	r := organizationpg.DeletionAdmissionRequest{Authentication: f.auth(d.tenant, "owner"), IdempotencyKey: key, Key: d.retain.Key, OrganizationVersion: d.retain.OrganizationVersion, PlanDigest: d.digest, Proof: issueLifecycleProof(t, f.ctx, f.proofOwner, f.auth(d.tenant, "owner"), identity.UserID(transferUser("owner")), 1, organization.Delete), Reason: "maintenance", CorrelationID: "deletion-admit"}
 	first, err := nativeDeletionPlanService(t, f).Admit(f.ctx, r, "127.0.0.1")
 	if err != nil || first.Receipt.Outcome != identity.CommitOutcomeCommitted || first.Receipt.Feature == nil || first.Receipt.Feature.Operation != organization.Delete.Descriptor() {
 		t.Fatal("an unheld archived organization was not admitted for deletion", err)
@@ -190,7 +194,7 @@ func TestDeletionAdmissionRefusesHeldAndUninitializedHoldsAsAuditedOutcomes(t *t
 			if err != nil {
 				t.Fatal(err)
 			}
-			r := organizationpg.DeletionAdmissionRequest{Authentication: f.auth(d.tenant, "owner"), IdempotencyKey: key, Plan: d.retain, PlanDigest: d.digest, Proof: issueLifecycleProof(t, f.ctx, f.proofOwner, f.auth(d.tenant, "owner"), identity.UserID(transferUser("owner")), 1, organization.Delete), Reason: "maintenance", CorrelationID: "deletion-admit"}
+			r := organizationpg.DeletionAdmissionRequest{Authentication: f.auth(d.tenant, "owner"), IdempotencyKey: key, Key: d.retain.Key, OrganizationVersion: d.retain.OrganizationVersion, PlanDigest: d.digest, Proof: issueLifecycleProof(t, f.ctx, f.proofOwner, f.auth(d.tenant, "owner"), identity.UserID(transferUser("owner")), 1, organization.Delete), Reason: "maintenance", CorrelationID: "deletion-admit"}
 			if _, err := nativeDeletionPlanService(t, f).Admit(f.ctx, r, "127.0.0.1"); !errors.Is(err, c.want) {
 				t.Fatal("the hold refusal mapped wrongly", err)
 			}

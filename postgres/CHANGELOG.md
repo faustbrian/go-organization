@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Breaking: deletion admission cites its plan by key. `DeletionAdmissionRequest`
+  drops `Plan` (the original Retain request) for `Key` and
+  `OrganizationVersion`, which with `PlanDigest` cite the plan exactly as
+  Retain returned it. `DeletionPlanIndexMigrationSource` adds the append-only
+  `organization.deletion_plans` index (INSERT-only and TRUNCATE guards in the
+  introducing step; its SQL depends on no other selection). Retain writes the
+  acknowledged plan there once, and a retry writes it after a lost write.
+  Admit checks the owner and delete policy first, then reads the indexed
+  plan: an unknown key is `ErrForbidden`, and another digest, version or
+  consumer manifest is a stale plan (`ErrConflict`). Any current owner can
+  admit a retained plan with their own fresh delete proof. Apply the index
+  migration before using Retain or Admit.
+
 - Native organization deletion admission. `DeletionCascadeMigrationSource`
   adds the append-only `organization.deletion_cascades` table, the
   deletion-pending state, with INSERT/UPDATE/DELETE and TRUNCATE guards.

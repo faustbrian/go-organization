@@ -44,7 +44,11 @@ func deletionPlanFixture(t *testing.T) *ownerFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner, err := migrations.NewRunner(migrationList(history[len(f.history):]), backend)
+	plans, err := (organizationpg.DeletionPlanIndexMigrationSource{Version: 350}).Load(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := migrations.NewRunner(migrationList(append(history[len(f.history):], plans...)), backend)
 	if err != nil {
 		t.Fatal(err)
 	}

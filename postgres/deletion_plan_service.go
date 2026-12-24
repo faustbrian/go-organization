@@ -1,10 +1,12 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -17,6 +19,7 @@ import (
 	passwordpg "github.com/faustbrian/go-identity/password/postgres"
 	kernel "github.com/faustbrian/go-identity/postgres"
 	organization "github.com/faustbrian/go-organization"
+	"github.com/jackc/pgx/v5"
 )
 
 // DeletionPlanConfig selects code-free original plan custody only. The manifest
@@ -52,7 +55,8 @@ func (c DeletionPlanCustody) Original() (identity.CommandBinding, organization.D
 }
 
 // DeletionPlanService uses the existing native request-key mapping and retained
-// envelope keys. It owns no transaction, journal, table, process or goroutine.
+// envelope keys, and the append-only deletion plan index from
+// DeletionPlanIndexMigrationSource. It owns no journal, process or goroutine.
 // Retained metadata never refreshes proof/session expiry or proves hold status.
 type DeletionPlanService struct {
 	operations *operationServiceState
@@ -87,6 +91,7 @@ func NewDeletionPlanService(source *OperationService, c DeletionPlanConfig) (*De
 // callback performs bounded current reads and envelope encryption only. No risk
 // debit, domain mutation, proof consumption, audit/outbox or deletion occurs.
 // Matching retry returns the saved plan, never a new archive time/generation.
+// Once the mapping is acknowledged, Retain indexes the plan for Admit.
 func (s *DeletionPlanService) Retain(ctx context.Context, r DeletionPlanRequest) (DeletionPlanCustody, error) {
 	got, _, err := s.original(ctx, r, retainDeletionPlan)
 	return got, err
@@ -98,13 +103,6 @@ func (s *DeletionPlanService) Retain(ctx context.Context, r DeletionPlanRequest)
 // are required even when the original proof is now expired or consumed.
 func (s *DeletionPlanService) ReadOriginal(ctx context.Context, r DeletionPlanRequest) (DeletionPlanCustody, bool, error) {
 	return s.original(ctx, r, readDeletionPlan)
-}
-
-// readAdmittedOriginal is ReadOriginal for deletion admission and its
-// same-key replays: it also accepts the organization one version past the
-// plan when that plan's deletion was already admitted.
-func (s *DeletionPlanService) readAdmittedOriginal(ctx context.Context, r DeletionPlanRequest, digest organization.DeletionPlanDigest) (DeletionPlanCustody, bool, error) {
-	return s.originalAdmitted(ctx, r, readAdmittedDeletionPlan, &digest)
 }
 
 type deletionPlanInvocation struct {
@@ -120,20 +118,15 @@ type deletionPlanLookup uint8
 const (
 	retainDeletionPlan deletionPlanLookup = iota + 1
 	readDeletionPlan
-	readAdmittedDeletionPlan
 )
 
 func (s *DeletionPlanService) original(ctx context.Context, r DeletionPlanRequest, mode deletionPlanLookup) (DeletionPlanCustody, bool, error) {
-	return s.originalAdmitted(ctx, r, mode, nil)
-}
-
-func (s *DeletionPlanService) originalAdmitted(ctx context.Context, r DeletionPlanRequest, mode deletionPlanLookup, admitted *organization.DeletionPlanDigest) (DeletionPlanCustody, bool, error) {
 	if ctx == nil || s == nil || s.operations == nil || r.Key.Validate() != nil || r.Key.TenantID != r.Authentication.TenantID || r.OrganizationVersion == 0 || r.OrganizationVersion == ^uint64(0) || !scope(r.CorrelationID) {
 		return DeletionPlanCustody{}, false, organization.ErrInvalidInput
 	}
 	bounded, cancel := context.WithTimeout(ctx, s.operations.source.config.Core.MaximumDuration)
 	defer cancel()
-	actor, _, err := s.observe(bounded, r, admitted)
+	actor, _, err := s.observe(bounded, r, nil)
 	if err != nil {
 		return DeletionPlanCustody{}, false, err
 	}
@@ -171,10 +164,80 @@ func (s *DeletionPlanService) originalAdmitted(ctx context.Context, r DeletionPl
 	if err != nil {
 		return DeletionPlanCustody{}, false, err
 	}
-	if _, _, err = s.observe(bounded, r, admitted); err != nil {
+	if _, _, err = s.observe(bounded, r, nil); err != nil {
 		return DeletionPlanCustody{}, false, err
 	}
+	if mode == retainDeletionPlan {
+		if err = s.indexPlan(bounded, projection.Binding, projection.Plan); err != nil {
+			return DeletionPlanCustody{}, false, err
+		}
+	}
 	return DeletionPlanCustody{state: &projection}, true, nil
+}
+
+// indexPlan records an acknowledged retained plan in organization.deletion_plans
+// once, so admission can locate it by key and digest. It runs only after the
+// request-key mapping is acknowledged; a retry of Retain writes it if a crash
+// came between. A different plan under the same key is a conflict.
+func (s *DeletionPlanService) indexPlan(ctx context.Context, b identity.CommandBinding, plan organization.DeletionPlan) error {
+	spec, err := plan.Spec()
+	if err != nil {
+		return organization.ErrUnavailable
+	}
+	digest := plan.Digest()
+	var stored []byte
+	err = s.operations.source.participant.repository.pool.Raw().QueryRow(ctx, deletionPlanIndexSQL,
+		string(spec.Key.TenantID), string(spec.Key.OrganizationID), string(spec.Key.CascadeID), strconv.FormatUint(spec.Key.Generation, 10),
+		strconv.FormatUint(spec.OrganizationVersion, 10), strconv.FormatUint(spec.ProfileVersion, 10), spec.ArchivedAt, spec.ConsumerManifestVersion,
+		digest[:], string(b.UserID), string(b.CommandID)).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return organization.ErrConflict
+	}
+	if err != nil {
+		return storageError(ctx, err)
+	}
+	if !bytes.Equal(stored, digest[:]) {
+		return organization.ErrConflict
+	}
+	return nil
+}
+
+// The inserted row, or the row already indexed for this organization and key.
+// A key taken by another organization of the tenant returns no row.
+const deletionPlanIndexSQL = `WITH inserted AS (
+ INSERT INTO organization.deletion_plans(tenant_id,organization_id,cascade_id,generation,organization_version,profile_version,archived_at,consumer_manifest_version,plan_digest,actor_id,command_id,retained_at)
+ VALUES($1,$2,$3,$4::numeric,$5::numeric,$6::numeric,$7,$8,$9,$10,$11,clock_timestamp()) ON CONFLICT DO NOTHING RETURNING plan_digest)
+SELECT plan_digest FROM inserted
+UNION ALL SELECT plan_digest FROM organization.deletion_plans WHERE tenant_id=$1 AND organization_id=$2 AND cascade_id=$3 AND generation=$4::numeric
+LIMIT 1`
+
+// indexedPlan reads the retained plan indexed under key and rebuilds it
+// with the current profile's consumers. It is a stale plan (ErrConflict)
+// when the stored or rebuilt digest differs from the cited one or the
+// version differs; an absent key is ErrForbidden.
+func (s *DeletionPlanService) indexedPlan(ctx context.Context, key organization.DeletionPlanKey, version uint64, cited organization.DeletionPlanDigest) (organization.DeletionPlan, error) {
+	var organizationVersion, profileVersion, manifest string
+	var archivedAt time.Time
+	var stored []byte
+	err := s.operations.source.participant.repository.pool.Raw().QueryRow(ctx, `SELECT organization_version::text,profile_version::text,archived_at,consumer_manifest_version,plan_digest FROM organization.deletion_plans WHERE tenant_id=$1 AND organization_id=$2 AND cascade_id=$3 AND generation=$4::numeric`,
+		string(key.TenantID), string(key.OrganizationID), string(key.CascadeID), strconv.FormatUint(key.Generation, 10)).Scan(&organizationVersion, &profileVersion, &archivedAt, &manifest, &stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return organization.DeletionPlan{}, organization.ErrForbidden
+	}
+	if err != nil {
+		return organization.DeletionPlan{}, storageError(ctx, err)
+	}
+	if !bytes.Equal(stored, cited[:]) || organizationVersion != strconv.FormatUint(version, 10) || profileVersion != strconv.FormatUint(s.config.Profile.Version, 10) {
+		return organization.DeletionPlan{}, organization.ErrConflict
+	}
+	plan, err := organization.NewDeletionPlan(organization.DeletionPlanSpec{Key: key, OrganizationVersion: version, ProfileVersion: s.config.Profile.Version, ArchivedAt: archivedAt.UTC(), ConsumerManifestVersion: manifest, Consumers: s.config.Profile.Consumers})
+	if err != nil {
+		return organization.DeletionPlan{}, organization.ErrUnavailable
+	}
+	if plan.Digest() != cited {
+		return organization.DeletionPlan{}, organization.ErrConflict
+	}
+	return plan, nil
 }
 
 func (s *DeletionPlanService) intent(r DeletionPlanRequest) (identity.RequestIntent, error) {
