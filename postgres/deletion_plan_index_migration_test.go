@@ -47,3 +47,21 @@ func TestDeletionPlanIndexMigrationIsAdditiveGuardedAndOrderIndependent(t *testi
 		t.Fatal("cancelled migration source proceeded", err)
 	}
 }
+
+func TestDeletionPlanIndexTransactionalVariantKeepsTheTableAndIndex(t *testing.T) {
+	concurrent, err := (DeletionPlanIndexMigrationSource{Version: 350, LookupVersion: 351}).Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps, err := (DeletionPlanIndexTransactionalMigrationSource{Version: 350, LookupVersion: 351}).Load(t.Context())
+	if err != nil || len(steps) != 2 {
+		t.Fatal("transactional deletion plan index unavailable", err)
+	}
+	lookup := steps[1]
+	if steps[0].UpSQL() != concurrent[0].UpSQL() || steps[0].Name() != concurrent[0].Name() || lookup.Version() != 351 || lookup.TransactionMode() != migrations.TransactionModeDefault || lookup.Name() != "organization_deletion_plan_lookup_transactional" || strings.Contains(lookup.UpSQL(), "CONCURRENTLY") || lookup.UpSQL() != strings.Replace(concurrent[1].UpSQL(), "CONCURRENTLY ", "", 1) {
+		t.Fatal("the transactional variant changed the table or the index")
+	}
+	if _, err := (DeletionPlanIndexTransactionalMigrationSource{Version: 351, LookupVersion: 350}).Load(t.Context()); !errors.Is(err, organization.ErrInvalidInput) {
+		t.Fatal("invalid versions accepted", err)
+	}
+}

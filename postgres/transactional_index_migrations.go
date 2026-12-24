@@ -45,7 +45,7 @@ func (s InvitationRecipientIndexTransactionalMigrationSource) Load(ctx context.C
 }
 
 func transactionalIndexMigration(original migrations.Migration) ([]migrations.Migration, error) {
-	// Only the two native trusted literals above reach this conversion. Retain
+	// Only native trusted index literals reach this conversion. Retain
 	// every index byte except PostgreSQL's transaction-incompatible keyword; the
 	// new name and transaction mode make the alternate checksum explicit.
 	step, err := migrations.NewMigration(original.Version(), original.Name()+"_transactional", migrations.TransactionModeDefault, strings.Replace(original.UpSQL(), "CONCURRENTLY ", "", 1), original.DownSQL())
@@ -53,4 +53,30 @@ func transactionalIndexMigration(original migrations.Migration) ([]migrations.Mi
 		return nil, err
 	}
 	return []migrations.Migration{step}, nil
+}
+
+// DeletionPlanIndexTransactionalMigrationSource explicitly selects
+// DeletionPlanIndexMigrationSource with a blocking, transactional build of its
+// exact unique lookup index, for migration runners that cannot run concurrent
+// steps. The table step is unchanged. Choose one source at the allocated
+// versions, never both variants or a replacement for installed concurrent
+// history. The index is built in the history that creates the empty table, so
+// the build blocks no existing writes; on a populated table apply it only in a
+// bounded operator window with transaction and lock timeouts.
+type DeletionPlanIndexTransactionalMigrationSource struct {
+	Version, LookupVersion migrations.Version
+}
+
+// Load preserves the native source's validation and returns the unchanged
+// table step and one detached forward-only transactional lookup step.
+func (s DeletionPlanIndexTransactionalMigrationSource) Load(ctx context.Context) ([]migrations.Migration, error) {
+	steps, err := (DeletionPlanIndexMigrationSource{Version: s.Version, LookupVersion: s.LookupVersion}).Load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	lookup, err := transactionalIndexMigration(steps[1])
+	if err != nil {
+		return nil, err
+	}
+	return []migrations.Migration{steps[0], lookup[0]}, nil
 }
