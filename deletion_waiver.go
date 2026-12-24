@@ -153,7 +153,7 @@ func (p *DeletionWaiverPreparer) Prepare(ctx context.Context, r DeletionWaiverRe
 	if err != nil {
 		return out, err
 	}
-	if err = p.authorize(bounded, r); err != nil {
+	if err = p.authorize(bounded, r, "waive"); err != nil {
 		return out, err
 	}
 	current, currentActor, err := s.authenticate(bounded, r.Authentication)
@@ -170,7 +170,7 @@ func (p *DeletionWaiverPreparer) Prepare(ctx context.Context, r DeletionWaiverRe
 	if second != first {
 		return out, ErrConflict
 	}
-	if err = p.authorize(bounded, r); err != nil {
+	if err = p.authorize(bounded, r, "waive"); err != nil {
 		return out, err
 	}
 	if err = bounded.Err(); err != nil {
@@ -254,7 +254,7 @@ func (p *DeletionWaiverPreparer) Recover(ctx context.Context, a Authentication, 
 	if v.Organization.ID != org || v.Organization.TenantID != p.config.Profile.TenantID || v.Organization.Version == 0 || actor != p.config.Profile.ActorID {
 		return DeletionWaiverRecoveryObservation{}, ErrForbidden
 	}
-	if err = p.authorize(bounded, DeletionWaiverRequest{OrganizationID: org, Purpose: "recovery", CorrelationID: correlation}); err != nil {
+	if err = p.authorize(bounded, DeletionWaiverRequest{OrganizationID: org, CorrelationID: correlation}, "recover"); err != nil {
 		return DeletionWaiverRecoveryObservation{}, err
 	}
 	return v, nil
@@ -290,7 +290,9 @@ func (p *DeletionWaiverPreparer) eligible(ctx context.Context, q DeletionWaiverQ
 	return v, nil
 }
 
-func (p *DeletionWaiverPreparer) authorize(ctx context.Context, r DeletionWaiverRequest) error {
+// authorize decides the waiver statement for phase "waive" (a new waiver) or
+// "recover" (disclosure of an earlier one), so a policy can tell them apart.
+func (p *DeletionWaiverPreparer) authorize(ctx context.Context, r DeletionWaiverRequest, phase string) error {
 	profile := p.config.Profile
 	decision, err := p.config.Authorization.Decide(ctx, authorization.DecisionContext{PolicyRevision: authorization.Revision(profile.PolicyVersion), CorrelationID: r.CorrelationID, Request: authorization.Request{Subject: authorization.Subject{Kind: authorization.SubjectUser, ID: authorization.SubjectID(profile.ActorID)}, Tenant: authorization.TenantID(profile.TenantID), Action: authorization.Action(Update), Resource: authorization.Resource{Type: DeletionWaiverResource, ID: authorization.ResourceID(r.OrganizationID), Attributes: authorization.Attributes{
 		"organization.hold.authority":         authorization.StringValue(profile.AuthorityID),
@@ -299,6 +301,7 @@ func (p *DeletionWaiverPreparer) authorize(ctx context.Context, r DeletionWaiver
 		"organization.deletion.consumer":      authorization.StringValue(r.ConsumerID),
 		"organization.deletion.waiver-digest": authorization.StringValue(hex.EncodeToString(r.AcknowledgementDigest[:])),
 		"organization.deletion.purpose":       authorization.StringValue(r.Purpose),
+		"organization.deletion.waiver-phase":  authorization.StringValue(phase),
 	}}, Environment: authorization.Environment{Time: p.core.config.Clock.Now()}}})
 	if err != nil {
 		return publicError(ctx, err)

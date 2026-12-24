@@ -26,12 +26,19 @@ func (p deletionWaiverPolicy) Decide(ctx context.Context, c authorization.Decisi
 		return authorization.Decision{}, err
 	}
 	outcome := authorization.Deny
+	if c.Request.Resource.Type == organization.DeletionWaiverResource {
+		phase, _ := c.Request.Resource.Attributes["organization.deletion.waiver-phase"].String()
+		waiverPhases = append(waiverPhases, phase)
+	}
 	if string(c.Request.Tenant) == p.tenant && string(c.Request.Subject.ID) == p.actor && c.Request.Subject.Kind == authorization.SubjectUser && c.Request.Action == authorization.Action(organization.Update) &&
 		(c.Request.Resource.Type == "organization.legal-hold" || p.waive && c.Request.Resource.Type == organization.DeletionWaiverResource) {
 		outcome = authorization.Allow
 	}
 	return authorization.Decision{Outcome: outcome, Revision: authorization.Revision(1)}, nil
 }
+
+// waiverPhases records the phase attribute of every waiver decision.
+var waiverPhases []string
 
 func deletionWaiverOwner(t *testing.T, f *ownerFixture, waive bool) *organizationpg.DeletionWaiverService {
 	t.Helper()
@@ -142,5 +149,62 @@ func TestDeletionWaiverIsThePrivacyAdministratorsAuditedDecision(t *testing.T) {
 	}
 	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*)::int FROM organization.deletion_waivers WHERE tenant_id=$1`, d.tenant).Scan(&recorded); err != nil || recorded != 1 {
 		t.Fatal("a refused waiver after closure was recorded", recorded, err)
+	}
+}
+
+// Admission without an organization read widens nothing: a foreign tenant's
+// principal, a foreign organization and a recovery decision are each refused
+// or told apart before anything is recorded.
+func TestDeletionWaiverAdmissionDoesNotWidenAuthority(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d, cascade := admittedDeletion(t, f, nil)
+	closer := deletionClosureService(t, f, true)
+	d.acknowledgeAll(t, closer, cascade, "scim")
+	if err := d.acknowledge(t, closer, cascade, "scim", identity.LifecycleAcknowledgementLimited, 0); err != nil {
+		t.Fatal(err)
+	}
+	limited := d.latestAcknowledgement(t, cascade, "scim")
+	waivers := deletionWaiverOwner(t, f, true)
+	key, err := identity.NewIdempotencyKey([]byte("deletion-waiver-foreign"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := organizationpg.DeletionWaiverOperationRequest{IdempotencyKey: key, OrganizationID: metadataOrganization, CascadeID: cascade.CascadeID, Generation: cascade.Generation, ConsumerID: "scim", AcknowledgementDigest: limited, Purpose: "external-delete-unsupported", CorrelationID: "deletion-waiver"}
+	foreignTenant := base
+	foreignTenant.Authentication = d.f.auth(transferTenants["org-test-race"], organizationHoldPrivacyAdmin)
+	if _, err := waivers.Waive(f.ctx, foreignTenant, "127.0.0.1"); !errors.Is(err, organization.ErrForbidden) {
+		t.Fatal("a foreign tenant's principal was admitted", err)
+	}
+	foreignOrganization := base
+	foreignOrganization.Authentication = d.f.auth(d.tenant, organizationHoldPrivacyAdmin)
+	foreignOrganization.OrganizationID = "foreign-organization"
+	if _, err := waivers.Waive(f.ctx, foreignOrganization, "127.0.0.1"); err == nil {
+		t.Fatal("a waiver of a foreign organization was admitted")
+	}
+	var recorded int
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*)::int FROM organization.deletion_waivers`).Scan(&recorded); err != nil || recorded != 0 {
+		t.Fatal("a refused waiver was recorded", recorded, err)
+	}
+	waiverPhases = nil
+	got, err := d.waiveAs(t, waivers, organizationHoldPrivacyAdmin, cascade, "scim", limited, "phases")
+	if err != nil || got.Receipt.Outcome != identity.CommitOutcomeCommitted {
+		t.Fatal("the waiver failed", err)
+	}
+	if _, err := d.waiveAs(t, waivers, organizationHoldPrivacyAdmin, cascade, "scim", limited, "phases"); err != nil {
+		t.Fatal("the replay failed", err)
+	}
+	waived, recovered := 0, 0
+	for _, phase := range waiverPhases {
+		switch phase {
+		case "waive":
+			waived++
+		case "recover":
+			recovered++
+		default:
+			t.Fatal("a waiver decision carried no phase", phase)
+		}
+	}
+	if waived == 0 || recovered == 0 {
+		t.Fatal("waiver and recovery decisions were not told apart", waived, recovered)
 	}
 }
