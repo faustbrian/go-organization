@@ -130,10 +130,15 @@ func TestDeletionWaiverIsThePrivacyAdministratorsAuditedDecision(t *testing.T) {
 		t.Fatal("the waived deletion did not complete locally", closed.Status, err)
 	}
 	// After closure no further waiver is admitted.
-	// A deleted organization is a tombstone the privacy administrator can no
-	// longer read, so the waiver is refused before any eligibility check.
-	if _, err := d.waiveAs(t, waivers, organizationHoldPrivacyAdmin, cascade, "scim", limited, "after-close"); !errors.Is(err, organization.ErrForbidden) {
-		t.Fatal("a waiver after closure was not refused", err)
+	// A same-key retry of the waiver committed before closure still returns
+	// its stored receipt from the tombstone.
+	replayed, err := d.waiveAs(t, waivers, organizationHoldPrivacyAdmin, cascade, "scim", limited, "external")
+	if err != nil || replayed.Receipt.Binding.CommandID != got.Receipt.Binding.CommandID || replayed.Receipt.Outcome != identity.CommitOutcomeCommitted {
+		t.Fatal("the committed waiver did not replay after closure", err)
+	}
+	// A new waiver after closure is the conflict the waiver contract names.
+	if _, err := d.waiveAs(t, waivers, organizationHoldPrivacyAdmin, cascade, "scim", limited, "after-close"); !errors.Is(err, organization.ErrConflict) {
+		t.Fatal("a waiver after closure was not a conflict", err)
 	}
 	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*)::int FROM organization.deletion_waivers WHERE tenant_id=$1`, d.tenant).Scan(&recorded); err != nil || recorded != 1 {
 		t.Fatal("a refused waiver after closure was recorded", recorded, err)

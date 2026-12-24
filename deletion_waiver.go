@@ -194,6 +194,72 @@ func (p *DeletionWaiverPreparer) Prepare(ctx context.Context, r DeletionWaiverRe
 	return DeletionWaiverPreparation{input: &DeletionWaiverInput{Binding: binding, Profile: profile, Query: q, Observation: first, Session: original, Authentication: r.Authentication, Purpose: r.Purpose, ValidUntil: until}}, nil
 }
 
+// DeletionWaiverRecoveryObservation is the organization a waiver's
+// disclosure is admitted against, in any state: a waiver committed before
+// closure stays recoverable from its tombstone.
+type DeletionWaiverRecoveryObservation struct {
+	Organization Organization
+	Lifecycle    LifecycleState
+}
+
+// DeletionWaiverRecoveryReader reads the organization for waiver recovery and
+// request admission, deleted tombstones included.
+type DeletionWaiverRecoveryReader interface {
+	ReadDeletionWaiverOrganization(context.Context, identity.TenantID, ID) (DeletionWaiverRecoveryObservation, error)
+}
+
+// Admit authenticates the configured privacy administrator for a waiver
+// request or its keyed replay. It reads no organization, so a replay of a
+// waiver committed before closure reaches its stored receipt.
+func (p *DeletionWaiverPreparer) Admit(ctx context.Context, a Authentication) (identity.UserID, error) {
+	if ctx == nil || p == nil || p.core == nil {
+		return "", ErrInvalidInput
+	}
+	if a.TenantID != p.config.Profile.TenantID {
+		return "", ErrForbidden
+	}
+	bounded, cancel := context.WithTimeout(ctx, p.core.config.MaximumDuration)
+	defer cancel()
+	original, actor, err := p.core.authenticate(bounded, a)
+	if err != nil {
+		return "", err
+	}
+	if actor != p.config.Profile.ActorID || original.ValidateAt(p.core.config.Clock.Now()) != nil {
+		return "", ErrForbidden
+	}
+	return actor, nil
+}
+
+// Recover admits disclosure of an earlier waiver of org to the configured
+// privacy administrator with the waiver statement, in any organization state.
+// It renews no authority and executes nothing.
+func (p *DeletionWaiverPreparer) Recover(ctx context.Context, a Authentication, org ID, correlation string) (DeletionWaiverRecoveryObservation, error) {
+	if !safeID(string(org)) || !safeID(correlation) {
+		return DeletionWaiverRecoveryObservation{}, ErrInvalidInput
+	}
+	actor, err := p.Admit(ctx, a)
+	if err != nil {
+		return DeletionWaiverRecoveryObservation{}, err
+	}
+	reader, ok := p.reader.(DeletionWaiverRecoveryReader)
+	if !ok {
+		return DeletionWaiverRecoveryObservation{}, ErrUnavailable
+	}
+	bounded, cancel := context.WithTimeout(ctx, p.core.config.MaximumDuration)
+	defer cancel()
+	v, err := reader.ReadDeletionWaiverOrganization(bounded, p.config.Profile.TenantID, org)
+	if err != nil {
+		return DeletionWaiverRecoveryObservation{}, publicError(bounded, err)
+	}
+	if v.Organization.ID != org || v.Organization.TenantID != p.config.Profile.TenantID || v.Organization.Version == 0 || actor != p.config.Profile.ActorID {
+		return DeletionWaiverRecoveryObservation{}, ErrForbidden
+	}
+	if err = p.authorize(bounded, DeletionWaiverRequest{OrganizationID: org, Purpose: "recovery", CorrelationID: correlation}); err != nil {
+		return DeletionWaiverRecoveryObservation{}, err
+	}
+	return v, nil
+}
+
 // eligible reads the consumer and refuses every state the waiver contract
 // excludes: a local-authority consumer (Forbidden), and any acknowledgement
 // that is not the named, unwaived unsupported external delete of an unclosed
@@ -204,13 +270,21 @@ func (p *DeletionWaiverPreparer) eligible(ctx context.Context, q DeletionWaiverQ
 		return DeletionWaiverObservation{}, publicError(ctx, err)
 	}
 	o := v.Organization
-	if o.ID != q.OrganizationID || o.TenantID != q.TenantID || o.Version == 0 || v.Lifecycle != LifecycleArchived || o.Active {
+	if o.ID != q.OrganizationID || o.TenantID != q.TenantID || o.Version == 0 {
+		return DeletionWaiverObservation{}, ErrForbidden
+	}
+	// A closed deletion is the conflict the waiver contract names, whatever
+	// state its organization reached.
+	if v.Closed {
+		return DeletionWaiverObservation{}, ErrConflict
+	}
+	if v.Lifecycle != LifecycleArchived || o.Active {
 		return DeletionWaiverObservation{}, ErrForbidden
 	}
 	if !v.External || !slices.Contains(OrganizationDeletionExternalConsumers(), q.ConsumerID) {
 		return DeletionWaiverObservation{}, ErrForbidden
 	}
-	if v.Closed || v.Waived || v.AcknowledgementDigest != digest || v.Status != identity.LifecycleAcknowledgementLimited || v.Limitation != identity.LifecycleLimitationExternalOperationUnsupported {
+	if v.Waived || v.AcknowledgementDigest != digest || v.Status != identity.LifecycleAcknowledgementLimited || v.Limitation != identity.LifecycleLimitationExternalOperationUnsupported {
 		return DeletionWaiverObservation{}, ErrConflict
 	}
 	return v, nil

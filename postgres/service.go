@@ -457,27 +457,35 @@ func (s *Service) Recover(ctx context.Context, a organization.Authentication, r 
 		return organization.StoreResult{}, organization.ErrForbidden
 	}
 	var admission organization.View
-	var holdAdmission *organizationHoldRecovery
+	var holdAdmission privilegedRecovery
 	if op != organization.Create {
 		var view organization.View
 		var readErr error
-		if organizationHoldBinding(b) || organizationWaiverBinding(b) {
-			var owner *OrganizationHoldService
-			switch {
-			case organizationHoldBinding(b) && s.participant.organizationHold != nil:
-				owner = s.participant.organizationHold.owner
-			case organizationWaiverBinding(b) && s.participant.deletionWaiver != nil:
-				// A waiver's privacy administrator holds no organization role;
-				// its recovery is admitted by the same actor's legal-hold read.
-				owner = s.participant.deletionWaiver.owner.holds
-			default:
+		if organizationHoldBinding(b) {
+			if s.participant.organizationHold == nil {
 				return organization.StoreResult{}, organization.ErrForbidden
 			}
+			owner := s.participant.organizationHold.owner
 			current, err := owner.Get(bounded, organization.OrganizationHoldReadRequest{Authentication: a, OrganizationID: organization.ID(b.RecordID), CorrelationID: b.CorrelationID})
 			if err != nil {
 				return organization.StoreResult{}, err
 			}
 			holdAdmission = &organizationHoldRecovery{owner: owner, authentication: a, observation: current}
+			view = organization.View{Organization: current.Organization, LifecycleState: current.Lifecycle}
+		} else if organizationWaiverBinding(b) {
+			// A waiver's privacy administrator holds no organization role, and
+			// a waiver committed before closure stays recoverable from the
+			// tombstone, so its admission reads the organization in any state.
+			if s.participant.deletionWaiver == nil {
+				return organization.StoreResult{}, organization.ErrForbidden
+			}
+			waiver := &deletionWaiverRecovery{owner: s.participant.deletionWaiver.owner, authentication: a, organization: organization.ID(b.RecordID)}
+			current, err := waiver.read(bounded, b.CorrelationID)
+			if err != nil {
+				return organization.StoreResult{}, err
+			}
+			waiver.observation = current
+			holdAdmission = waiver
 			view = organization.View{Organization: current.Organization, LifecycleState: current.Lifecycle}
 		} else if isLifecycleMutation(op) || op == organization.Delete {
 			// An admitted deletion keeps the organization archived, so its
@@ -551,7 +559,7 @@ type recoveryInput struct {
 	member           organization.Member
 	leave            *leaveRecoveryAdmission
 	lifecycle        bool
-	organizationHold *organizationHoldRecovery
+	organizationHold privilegedRecovery
 }
 
 // Recovery policy callbacks are not authority leases. Re-read the submitted

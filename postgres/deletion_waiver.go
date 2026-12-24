@@ -39,24 +39,25 @@ type DeletionWaiverOperationRequest struct {
 type DeletionWaiverService struct {
 	operations *operationServiceState
 	preparer   *organization.DeletionWaiverPreparer
-	holds      *OrganizationHoldService
 	config     organization.OrganizationHoldConfig
 }
 
 // NewDeletionWaiverService validates the privacy administrator without IO.
-// Recovery of a waiver is admitted by the same administrator's legal-hold
-// read, which the configured Authorization must also allow.
+// Recovery of a waiver is admitted by the same administrator's waiver
+// statement, in any organization state.
 func NewDeletionWaiverService(source *OperationService, c organization.OrganizationHoldConfig) (*DeletionWaiverService, error) {
-	holds, err := NewOrganizationHoldService(source, c)
-	if err != nil {
+	if source == nil || source.state == nil {
 		return nil, organization.ErrInvalidInput
 	}
 	state := source.state()
+	if state == nil || state.source == nil || state.source.participant == nil || state.source.participant.config.Lifecycle.Version != 1 {
+		return nil, organization.ErrInvalidInput
+	}
 	preparer, err := organization.NewDeletionWaiverPreparer(state.source.core, state.source.participant.repository, c)
 	if err != nil {
 		return nil, organization.ErrInvalidInput
 	}
-	return &DeletionWaiverService{operations: state, preparer: preparer, holds: holds, config: c}, nil
+	return &DeletionWaiverService{operations: state, preparer: preparer, config: c}, nil
 }
 
 // Waive records the waiver once per request key. Only an external consumer
@@ -78,12 +79,9 @@ func (s *DeletionWaiverService) Waive(ctx context.Context, r DeletionWaiverOpera
 	}
 	fields := []identity.FeatureField{text("id", string(r.OrganizationID)), text("deletion-cascade", string(r.CascadeID)), number("deletion-generation", r.Generation), text(deletionWaiverConsumerField, r.ConsumerID), text("waiver-digest", hex.EncodeToString(r.AcknowledgementDigest[:])), text(deletionWaiverPurposeField, r.Purpose), text("hold-authority", profile.AuthorityID), text("hold-actor", string(profile.ActorID)), number("hold-profile", profile.Version), number("hold-policy", profile.PolicyVersion)}
 	result, err := s.operations.keyedForPrincipal(ctx, r.Authentication.TenantID, r.IdempotencyKey, fields, network, p,
-		func(ctx context.Context) (identity.UserID, error) {
-			if _, err := s.holds.Get(ctx, organization.OrganizationHoldReadRequest{Authentication: r.Authentication, OrganizationID: r.OrganizationID, CorrelationID: r.CorrelationID}); err != nil {
-				return "", err
-			}
-			return profile.ActorID, nil
-		},
+		// Admission reads no organization: a keyed replay of a waiver that
+		// committed before closure returns its stored receipt.
+		func(ctx context.Context) (identity.UserID, error) { return s.preparer.Admit(ctx, r.Authentication) },
 		func(ctx context.Context, service *Service, binding identity.CommandBinding) (organization.StoreResult, error) {
 			return service.Recover(ctx, r.Authentication, Recovery{Binding: binding})
 		})
@@ -290,4 +288,57 @@ func (DeletionWaiverService) MarshalJSON() ([]byte, error) {
 }
 func (DeletionWaiverService) MarshalText() ([]byte, error) {
 	return nil, organization.ErrSensitiveSerialization
+}
+
+// privilegedRecovery rechecks a membership-free privacy administrator's
+// recovery admission before disclosure.
+type privilegedRecovery interface {
+	check(ctx context.Context, correlation string) error
+}
+
+// deletionWaiverRecovery admits a waiver's recovery against its organization
+// in any state, the tombstone included.
+type deletionWaiverRecovery struct {
+	owner          *DeletionWaiverService
+	authentication organization.Authentication
+	organization   organization.ID
+	observation    organization.DeletionWaiverRecoveryObservation
+}
+
+func (r *deletionWaiverRecovery) read(ctx context.Context, correlation string) (organization.DeletionWaiverRecoveryObservation, error) {
+	return r.owner.preparer.Recover(ctx, r.authentication, r.organization, correlation)
+}
+
+func (r *deletionWaiverRecovery) check(ctx context.Context, correlation string) error {
+	current, err := r.read(ctx, correlation)
+	if err != nil {
+		return err
+	}
+	if current != r.observation {
+		return organization.ErrForbidden
+	}
+	return nil
+}
+
+// ReadDeletionWaiverOrganization implements organization.DeletionWaiverRecoveryReader.
+func (r *Repository) ReadDeletionWaiverOrganization(ctx context.Context, tenant identity.TenantID, org organization.ID) (organization.DeletionWaiverRecoveryObservation, error) {
+	if ctx == nil || r == nil || r.pool == nil || !scope(string(tenant)) || !scope(string(org)) {
+		return organization.DeletionWaiverRecoveryObservation{}, organization.ErrInvalidInput
+	}
+	bounded, cancel := context.WithTimeout(ctx, r.maximum)
+	defer cancel()
+	var out organization.DeletionWaiverRecoveryObservation
+	var version, state string
+	if err := r.pool.Raw().QueryRow(bounded, `SELECT slug,name,version::text,state FROM organization.organizations WHERE tenant_id=$1 AND organization_id=$2`, string(tenant), string(org)).Scan(&out.Organization.Slug, &out.Organization.Name, &version, &state); err != nil {
+		return organization.DeletionWaiverRecoveryObservation{}, storageError(bounded, err)
+	}
+	out.Organization.ID, out.Organization.TenantID = org, tenant
+	out.Lifecycle = organization.LifecycleState(state)
+	out.Organization.Active = out.Lifecycle == organization.LifecycleActive
+	n, err := positive(version)
+	if err != nil {
+		return organization.DeletionWaiverRecoveryObservation{}, err
+	}
+	out.Organization.Version = n
+	return out, bounded.Err()
 }
