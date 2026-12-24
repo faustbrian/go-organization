@@ -95,6 +95,7 @@ type Contributor struct {
 	operationRestore    func(context.Context, kernel.RequestKeyPreparationBinding, []byte) (identity.CommandBinding, error)
 	deletionPlanCustody bool
 	organizationHold    *organizationHoldInvocation
+	deletionWaiver      *deletionWaiverInvocation
 	deletionAdmission   *deletionAdmissionInvocation
 	deletionClosure     *deletionClosureInvocation
 	// Only an isolated natural-removal invocation selects optional exact-effect
@@ -227,6 +228,12 @@ const (
 // deletion closure its outcome. The kernel copies them from the command's own
 // fields.
 func (p *Contributor) FeatureAuditAttributes(op identity.FeatureOperation) []kernel.FeatureAuditAttribute {
+	if p != nil && p.deletionWaiver != nil && op == organization.DeletionWaiverOperation() {
+		return []kernel.FeatureAuditAttribute{
+			{Key: "deletion.waiver_consumer", Field: "organization." + deletionWaiverConsumerField, Kind: kernel.FeatureAuditSafeID, Required: true},
+			{Key: "deletion.waiver_purpose", Field: "organization." + deletionWaiverPurposeField, Kind: kernel.FeatureAuditSafeID, Required: true},
+		}
+	}
 	if p != nil && p.deletionClosure != nil && op == organization.DeletionClose.Descriptor() {
 		return []kernel.FeatureAuditAttribute{{Key: "organization.deletion_closure", Field: "organization." + deletionClosureField, Kind: kernel.FeatureAuditSafeID, Required: true}}
 	}
@@ -258,6 +265,9 @@ func (p *Contributor) FeatureOperations() []identity.FeatureOperation {
 	}
 	if p != nil && p.organizationHold != nil {
 		ops = append(ops, organization.OrganizationHoldOperation())
+	}
+	if p != nil && p.deletionWaiver != nil {
+		ops = append(ops, organization.DeletionWaiverOperation())
 	}
 	if p != nil && p.organizationFields != (organization.OrganizationFieldsProfile{}) {
 		ops = append(ops, organizationFieldsDescriptor(organization.Create), organizationFieldsDescriptor(organization.Update))
@@ -336,6 +346,7 @@ type nativeCommand struct {
 	teamFields                              organization.TeamFieldsInput
 	memberRoles                             organization.MemberRolesInput
 	hold                                    *organization.OrganizationHoldInput
+	waiver                                  *organization.DeletionWaiverInput
 	deletion                                *organization.DeletionPreparationInput
 	closure                                 *deletionClosureInput
 }
@@ -454,6 +465,9 @@ func (p *Contributor) decode(command identity.Command) (nativeCommand, error) {
 	}
 	if s.Operation == organization.OrganizationHoldOperation() {
 		return p.decodeOrganizationHold(command, s)
+	}
+	if s.Operation == organization.DeletionWaiverOperation() {
+		return p.decodeDeletionWaiver(command, s)
 	}
 	if s.Operation == organization.DeletionClose.Descriptor() {
 		return p.decodeDeletionClosure(command, s)
@@ -940,6 +954,11 @@ func (p *Contributor) CheckFeatureCommit(ctx context.Context, w kernel.Work, com
 	}
 	if c.hold != nil {
 		if e = p.checkOrganizationHold(ctx, w, c); e != nil {
+			return e
+		}
+	}
+	if c.waiver != nil {
+		if e = p.checkDeletionWaiver(ctx, w, c); e != nil {
 			return e
 		}
 	}

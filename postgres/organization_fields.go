@@ -36,6 +36,12 @@ func (p *Contributor) organizationCommandDescriptor(b identity.CommandBinding) i
 		}
 		return organization.OrganizationHoldOperation()
 	}
+	if b.SchemaID == organization.DeletionWaiverOperation().SchemaID {
+		if p == nil || p.deletionWaiver == nil || op != organization.Update {
+			return identity.FeatureOperation{}
+		}
+		return organization.DeletionWaiverOperation()
+	}
 	if b.SchemaID == teamFieldsCommandSchema {
 		if p == nil || p.teamFields == (organization.TeamFieldsProfile{}) {
 			return identity.FeatureOperation{}

@@ -105,6 +105,8 @@ func (p *Contributor) ApplyFeature(ctx context.Context, w kernel.Work, command i
 		e = p.create(ctx, w, c)
 	} else if c.hold != nil {
 		e = p.mutateOrganizationHold(ctx, w, c)
+	} else if c.waiver != nil {
+		e = p.mutateDeletionWaiver(ctx, w, c)
 	} else if c.deletion != nil {
 		e = p.admitDeletion(ctx, w, c, command)
 	} else if c.operation == organization.Update {

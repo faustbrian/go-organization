@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add `DeletionWaiverService.Waive`, the privacy administrator's audited
+  waiver command. It records the waiver in `organization.deletion_waivers`,
+  advances the organization version, carries `deletion.waiver_consumer` and
+  `deletion.waiver_purpose` on its success audit, replays per request key, and
+  recovers through the same administrator's legal-hold read.
+
 - Breaking: admission freezes the plan's consumer manifest per cascade in
   `organization.deletion_cascade_consumers` (`DeletionManifestMigrationSource`,
   required before admitting deletions), and closure and acknowledgements read

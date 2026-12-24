@@ -369,7 +369,7 @@ func (s *Service) execute(ctx context.Context, p PreparedCommand) (organization.
 		return organization.StoreResult{}, organization.ErrInvalidInput
 	}
 	u := &unitOfWork{service: s, prepared: p.state}
-	if organizationHoldBinding(p.state.binding) || organization.Operation(p.state.binding.OperationID) == organization.Delete || p.state.binding.OperationID == string(organization.DeletionClose) {
+	if organizationHoldBinding(p.state.binding) || organizationWaiverBinding(p.state.binding) || organization.Operation(p.state.binding.OperationID) == organization.Delete || p.state.binding.OperationID == string(organization.DeletionClose) {
 		return u.Execute(ctx, p.state.core)
 	}
 	if organization.Operation(p.state.binding.OperationID) == directoryOrganizationImport {
@@ -461,11 +461,18 @@ func (s *Service) Recover(ctx context.Context, a organization.Authentication, r 
 	if op != organization.Create {
 		var view organization.View
 		var readErr error
-		if organizationHoldBinding(b) {
-			if s.participant.organizationHold == nil {
+		if organizationHoldBinding(b) || organizationWaiverBinding(b) {
+			var owner *OrganizationHoldService
+			switch {
+			case organizationHoldBinding(b) && s.participant.organizationHold != nil:
+				owner = s.participant.organizationHold.owner
+			case organizationWaiverBinding(b) && s.participant.deletionWaiver != nil:
+				// A waiver's privacy administrator holds no organization role;
+				// its recovery is admitted by the same actor's legal-hold read.
+				owner = s.participant.deletionWaiver.owner.holds
+			default:
 				return organization.StoreResult{}, organization.ErrForbidden
 			}
-			owner := s.participant.organizationHold.owner
 			current, err := owner.Get(bounded, organization.OrganizationHoldReadRequest{Authentication: a, OrganizationID: organization.ID(b.RecordID), CorrelationID: b.CorrelationID})
 			if err != nil {
 				return organization.StoreResult{}, err
@@ -632,7 +639,7 @@ func (u *unitOfWork) Execute(ctx context.Context, c organization.Command) (organ
 	s, p := u.service, u.prepared
 	reservation, receipt, e := s.config.Coordinator.ReserveCommand(ctx, p.binding, p.native, p.plan)
 	if e != nil || reservation == (kernel.Reservation{}) {
-		if organizationHoldBinding(p.binding) && e == nil && (receipt.Outcome == identity.CommitOutcomeCommitted || receipt.Outcome == identity.CommitOutcomeNotCommitted) {
+		if (organizationHoldBinding(p.binding) || organizationWaiverBinding(p.binding)) && e == nil && (receipt.Outcome == identity.CommitOutcomeCommitted || receipt.Outcome == identity.CommitOutcomeNotCommitted) {
 			bearer, ok := p.native.SessionToken()
 			if !ok {
 				return organization.StoreResult{}, organization.ErrForbidden
@@ -715,6 +722,9 @@ func unknown(b identity.CommandBinding) identity.CommandResult {
 	op := organization.Operation(b.OperationID).Descriptor()
 	if organizationHoldBinding(b) {
 		op = organization.OrganizationHoldOperation()
+	}
+	if organizationWaiverBinding(b) {
+		op = organization.DeletionWaiverOperation()
 	}
 	if b.SchemaID == organizationFieldsCommandSchema {
 		op = organizationFieldsDescriptor(organization.Operation(b.OperationID))

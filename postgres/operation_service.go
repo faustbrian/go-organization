@@ -216,6 +216,7 @@ type operationInvocation struct {
 	teamSelectionCSRF       *session.CSRFToken
 	deletionPlan            *deletionPlanInvocation
 	organizationHold        *organizationHoldInvocation
+	deletionWaiver          *deletionWaiverInvocation
 	deletionAdmission       *deletionAdmissionInvocation
 	deletionClosure         *deletionClosureInvocation
 }
@@ -237,6 +238,9 @@ func (p *operationInvocation) feature() kernel.FeatureRegistration {
 	if p.organizationHold != nil {
 		operation = organization.OrganizationHoldOperation()
 	}
+	if p.deletionWaiver != nil {
+		operation = organization.DeletionWaiverOperation()
+	}
 	return kernel.FeatureRegistration{Contributor: p.service.participant.Descriptor(), Operation: operation}
 }
 
@@ -249,6 +253,7 @@ func (s *operationServiceState) compose(p *operationInvocation) (*Service, error
 		actor.operationRestore = p.restoreInput
 		actor.teamSelectionCSRF = p.teamSelectionCSRF
 		actor.organizationHold = p.organizationHold
+		actor.deletionWaiver = p.deletionWaiver
 		actor.deletionAdmission = p.deletionAdmission
 		actor.deletionClosure = p.deletionClosure
 		if p.deletionPlan != nil {
