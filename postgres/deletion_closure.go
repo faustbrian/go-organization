@@ -75,8 +75,12 @@ func NewDeletionClosureService(source *OperationService, c DeletionClosureConfig
 // AdmissionEvent). A valid value is authenticated by its seal at
 // construction; the caller's consumer identity is trusted at this Go
 // boundary. A database guard serializes the insert with Close, so an
-// acknowledgement never commits beside a closure that did not count it. An
-// exact duplicate is idempotent.
+// acknowledgement never commits beside a closure that did not count it; it
+// holds a share lock on the organization row until the consumer's
+// transaction ends, so keep that transaction short. A REPEATABLE READ
+// consumer that races a closure gets ErrConflict and retries in a new
+// transaction. An occurred_at more than five minutes ahead of the database
+// clock is invalid input. An exact duplicate is idempotent.
 func (s *DeletionClosureService) Acknowledge(ctx context.Context, tx pgx.Tx, tenant identity.TenantID, org organization.ID, ack identity.LifecycleAcknowledgementV1) error {
 	if ctx == nil || s == nil || tx == nil || !scope(string(tenant)) || !scope(string(org)) || !ack.Valid() {
 		return organization.ErrInvalidInput
@@ -122,6 +126,9 @@ VALUES($1,$2,$3,$4::numeric,$5,$6,$7::numeric,$8,$9,$10,$11,$12::numeric,$13,$14
 		var refused *pgconn.PgError
 		if errors.As(err, &refused) && refused.ConstraintName == "organization_deletion_acknowledgement_closed" {
 			return organization.ErrConflict
+		}
+		if errors.As(err, &refused) && refused.ConstraintName == "organization_deletion_acknowledgement_future" {
+			return organization.ErrInvalidInput
 		}
 		return storageError(ctx, err)
 	}

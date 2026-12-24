@@ -98,6 +98,11 @@ BEGIN
  -- row here, then reading the closure in a new statement, serializes every
  -- acknowledgement with the closure: none commits beside a closure that did
  -- not count it.
+ -- A consumer clock may not run ahead: a future-dated acknowledgement would
+ -- outrank every later one.
+ IF NEW.occurred_at > clock_timestamp() + interval '5 minutes' THEN
+  RAISE EXCEPTION 'organization deletion acknowledgement is future-dated' USING ERRCODE='23514',CONSTRAINT='organization_deletion_acknowledgement_future';
+ END IF;
  PERFORM 1 FROM organization.organizations WHERE tenant_id=NEW.tenant_id AND organization_id=NEW.organization_id FOR SHARE;
  IF EXISTS(SELECT 1 FROM organization.deletion_closures WHERE tenant_id=NEW.tenant_id AND organization_id=NEW.organization_id) THEN
   RAISE EXCEPTION 'organization deletion is closed' USING ERRCODE='23514',CONSTRAINT='organization_deletion_acknowledgement_closed';
