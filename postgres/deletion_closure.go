@@ -344,7 +344,8 @@ WHERE m.tenant_id=$1 AND m.organization_id=$2 AND m.cascade_id=$3 AND m.generati
 		return [32]byte{}, 0, storageError(ctx, err)
 	}
 	defer rows.Close()
-	h := sha256.New()
+	// The digest input is framed in memory and hashed once.
+	var framed []byte
 	consumers, complete, limited := 0, true, false
 	for rows.Next() {
 		var id, status, limitation string
@@ -355,13 +356,12 @@ WHERE m.tenant_id=$1 AND m.organization_id=$2 AND m.cascade_id=$3 AND m.generati
 			return [32]byte{}, 0, storageError(ctx, err)
 		}
 		consumers++
-		fmt.Fprintf(h, "%s\x00", id)
+		framed = append(append(framed, id...), 0)
 		switch {
 		case acknowledged == version && (status == string(identity.LifecycleAcknowledgementApplied) || status == string(identity.LifecycleAcknowledgementNotApplicable)):
-			h.Write(digest)
+			framed = append(framed, digest...)
 		case acknowledged == version && external && waived && status == string(identity.LifecycleAcknowledgementLimited) && limitation == string(identity.LifecycleLimitationExternalOperationUnsupported):
-			h.Write(digest)
-			h.Write([]byte("\x00waived"))
+			framed = append(append(framed, digest...), "\x00waived"...)
 			limited = true
 		default:
 			complete = false
@@ -370,8 +370,7 @@ WHERE m.tenant_id=$1 AND m.organization_id=$2 AND m.cascade_id=$3 AND m.generati
 	if err = rows.Err(); err != nil {
 		return [32]byte{}, 0, storageError(ctx, err)
 	}
-	var out [32]byte
-	copy(out[:], h.Sum(nil))
+	out := sha256.Sum256(framed)
 	switch {
 	case consumers == 0 || !complete:
 		// A cascade without its frozen manifest never closes as deleted.
@@ -551,14 +550,26 @@ func (s *DeletionClosureService) AcknowledgeOrganization(ctx context.Context, te
 	core := s.operations.source.config.Core
 	bounded, cancel := context.WithTimeout(ctx, core.MaximumDuration)
 	defer cancel()
-	tx, err := s.operations.source.participant.repository.pool.Raw().Begin(bounded)
+	var refused error
+	err := pgx.BeginFunc(bounded, s.operations.source.participant.repository.pool.Raw(), func(tx pgx.Tx) error {
+		refused = s.acknowledgeOrganization(bounded, tx, tenant, org, cascade, generation, key, core.Clock.Now())
+		return refused
+	})
+	if refused != nil {
+		return refused
+	}
 	if err != nil {
 		return storageError(bounded, err)
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(bounded)) }()
+	return nil
+}
+
+// acknowledgeOrganization seals and records the organization's own
+// acknowledgement inside tx.
+func (s *DeletionClosureService) acknowledgeOrganization(ctx context.Context, tx pgx.Tx, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64, key identity.LifecycleAcknowledgementEvidenceKey, now time.Time) error {
 	var version, event string
 	var contract int64
-	err = tx.QueryRow(bounded, `SELECT o.version::text,encode(b.canonical_sha256,'hex'),m.contract_version FROM organization.deletion_cascades d
+	err := tx.QueryRow(ctx, `SELECT o.version::text,encode(b.canonical_sha256,'hex'),m.contract_version FROM organization.deletion_cascades d
 JOIN organization.organizations o USING(tenant_id,organization_id)
 JOIN public.identity_outbox_bindings b ON b.tenant_id=d.tenant_id AND b.command_id=decode(translate(d.command_id,'-_','+/')||'==','base64') AND b.event_index=0
 JOIN organization.deletion_cascade_consumers m ON m.tenant_id=d.tenant_id AND m.cascade_id=d.cascade_id AND m.generation=d.generation AND m.consumer_id='organization'
@@ -568,23 +579,17 @@ WHERE d.tenant_id=$1 AND d.organization_id=$2 AND d.cascade_id=$3 AND d.generati
 		return organization.ErrConflict
 	}
 	if err != nil {
-		return storageError(bounded, err)
+		return storageError(ctx, err)
 	}
 	n, err := positive(version)
 	if err != nil {
 		return err
 	}
-	ack, err := identity.SealLifecycleAcknowledgementV1(identity.LifecycleAcknowledgementSpecV1{CascadeID: identity.CascadeID(cascade), Generation: generation, ConsumerID: "organization", ContractVersion: uint32(contract), EventProfile: identity.LifecycleEventKernelLifecycleSHA256V1, EventID: event, EventSchemaMajor: 1, CheckpointVersion: n, MutationVersion: n, Status: identity.LifecycleAcknowledgementApplied, OccurredAtMicroseconds: core.Clock.Now().UnixMicro()}, key)
+	ack, err := identity.SealLifecycleAcknowledgementV1(identity.LifecycleAcknowledgementSpecV1{CascadeID: identity.CascadeID(cascade), Generation: generation, ConsumerID: "organization", ContractVersion: uint32(contract), EventProfile: identity.LifecycleEventKernelLifecycleSHA256V1, EventID: event, EventSchemaMajor: 1, CheckpointVersion: n, MutationVersion: n, Status: identity.LifecycleAcknowledgementApplied, OccurredAtMicroseconds: now.UnixMicro()}, key)
 	if err != nil {
 		return organization.ErrInvalidInput
 	}
-	if err = s.Acknowledge(bounded, tx, tenant, org, ack); err != nil {
-		return err
-	}
-	if err = tx.Commit(bounded); err != nil {
-		return storageError(bounded, err)
-	}
-	return nil
+	return s.Acknowledge(ctx, tx, tenant, org, ack)
 }
 
 // deletionClosureField is the closure command's outcome field. The kernel
