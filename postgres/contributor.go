@@ -892,6 +892,9 @@ func (p *Contributor) admit(ctx context.Context, w kernel.Work, c nativeCommand,
 			}
 			return mfapg.RequireActionPrimaryTOTPFactors(ctx, w, p, command, factor.FactorID, mfapg.TOTPSessionFactorState{EnrollmentVersion: factor.EnrollmentVersion, AuthorityVersion: factor.FactorAuthorityVersion}, c.targetFactorVersion)
 		}
+		if c.operation == organization.OwnerTransfer {
+			return mfapg.RequireOwnerTransferFactors(ctx, w, p, command, c.actorFactorVersion, c.targetFactorVersion)
+		}
 		return mfapg.RequireActionPrimaryFactors(ctx, w, p, command, c.actorFactorVersion, c.targetFactorVersion)
 	}
 	return nil

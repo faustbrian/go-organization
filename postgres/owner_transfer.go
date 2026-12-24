@@ -37,10 +37,9 @@ func (s *Service) PrepareOwnerTransfer(ctx context.Context, r organization.Owner
 	}
 	// Password/session custody does not establish current MFA policy. Freeze
 	// both subjects' factor epochs. A TOTP-enrolled actor uses the TOTP
-	// profile, whose Work fences the target's generation enrolled or not.
-	// The password profile requires independently known-empty factor state
-	// for both subjects rather than inferring absence or silently accepting
-	// an MFA target under a single-factor administrative operation.
+	// profile; a single-factor actor the password profile, which requires the
+	// actor's known-empty factor state. Either Work fences the target's exact
+	// generation, enrolled or not: a transfer moves no factor of either.
 	fields := membershipFields(x)
 	actorTOTP := false
 	for _, subject := range []struct {
@@ -55,7 +54,7 @@ func (s *Service) PrepareOwnerTransfer(ctx context.Context, r organization.Owner
 		if subject.actor {
 			actorTOTP = enrolled
 		}
-		if version == 0 || enrolled && !actorTOTP {
+		if version == 0 {
 			return PreparedCommand{}, organization.ErrForbidden
 		}
 		fields = append(fields, identity.FeatureField{Name: subject.field, Value: identity.FeatureValue{Kind: identity.FeatureUint64, Uint64: version}})

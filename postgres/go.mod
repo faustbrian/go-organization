@@ -21,12 +21,12 @@ require (
 	github.com/faustbrian/go-identity/http/email v0.0.0-20261130095311-3747b08ccf1d
 	github.com/faustbrian/go-identity/http/password v0.0.0-20261212071913-c71d8782cc7a
 	github.com/faustbrian/go-identity/http/session v0.0.0-20261130022610-bd61ce6a057a
-	github.com/faustbrian/go-identity/mfa/postgres v0.0.0-20261224044347-bf530a495e07
+	github.com/faustbrian/go-identity/mfa/postgres v0.0.0-20261224083949-51b71808445d
 	github.com/faustbrian/go-identity/otp v0.0.0-20261224011947-dced486ff867
 	github.com/faustbrian/go-identity/otp/postgres v0.0.0-20261224012135-11dd7ce76f0a
 	github.com/faustbrian/go-identity/password v0.0.0-20261222073154-0fc235c54d2f
 	github.com/faustbrian/go-identity/password/postgres v0.0.0-20261224044347-bf530a495e07
-	github.com/faustbrian/go-identity/postgres v0.0.0-20261224060149-2959544c34fc
+	github.com/faustbrian/go-identity/postgres v0.0.0-20261224073803-e5c60a476579
 	github.com/faustbrian/go-identity/reference v0.0.0-20261130114648-6f9140737c24
 	github.com/faustbrian/go-identity/risk v0.0.0-20261224005617-7cd5e5f642d5
 	github.com/faustbrian/go-identity/risk/hibp v0.0.0-20261220125905-9086081bdc48
@@ -75,7 +75,7 @@ require (
 	github.com/faustbrian/go-identity/impersonation/postgres v0.0.0-20261130022610-bd61ce6a057a // indirect
 	github.com/faustbrian/go-identity/magiclink v0.0.0-20261130095311-3747b08ccf1d // indirect
 	github.com/faustbrian/go-identity/magiclink/postgres v0.0.0-20261130103105-ef7be5273c3c // indirect
-	github.com/faustbrian/go-identity/mfa v0.0.0-20261224044218-c35c93abc6f3 // indirect
+	github.com/faustbrian/go-identity/mfa v0.0.0-20261224073803-e5c60a476579 // indirect
 	github.com/faustbrian/go-identity/oauth v0.0.0-20261130021044-8a62cfb5d973 // indirect
 	github.com/faustbrian/go-identity/oauth/onetap v0.0.0-20261130022610-bd61ce6a057a // indirect
 	github.com/faustbrian/go-identity/oauth/postgres v0.0.0-20261130103105-ef7be5273c3c // indirect

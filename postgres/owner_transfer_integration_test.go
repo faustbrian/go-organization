@@ -182,9 +182,11 @@ func TestOwnerTransferFactorAuthority(t *testing.T) {
 					if stage == "prepare" {
 						withdraw()
 						_, err := f.service.PrepareOwnerTransfer(f.ctx, r, "127.0.0.1")
-						// A new empty generation is safe when preparation observes it;
-						// activation is not. The protected cases retain the old epoch.
-						if active == 0 {
+						// A new empty generation is safe when preparation observes it,
+						// and so is the target's activation: a transfer may target an
+						// enrolled member. The actor's activation is not. The protected
+						// cases retain the old epoch.
+						if active == 0 || subject == "member" {
 							if err != nil {
 								t.Fatal(err)
 							}

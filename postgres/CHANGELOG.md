@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A single-factor owner may transfer ownership to a TOTP-enrolled member:
+  Work fences the target's factor generation enrolled or not.
+
 - Add `ContributorConfig.ArchiveTOTPPrimary`, `RestoreTOTPPrimary` and
   `OwnerTransferTOTPPrimary`. With `MFAPassword`, a TOTP-enrolled owner
   archives, restores and transfers with an action-bound TOTP step-up; Work
