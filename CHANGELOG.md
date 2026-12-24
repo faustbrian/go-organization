@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add `DeletionClose`, the organization.deletion.close operation that closes
+  an admitted deletion. It is the go-identity record-subject descriptor of a
+  deployment service account: no session or user subject authorizes it, and
+  its operation ID is the reconciler's exact authorization action on the
+  organization resource. `DeletionClosedEvent` is its single lifecycle event
+  for both the deleted and the held-archived outcome.
+
 - With `Config.MFAPassword`, the active organization service also admits a
   completed password/TOTP session for selecting, clearing and reading the
   active organization and for active roles. OTP and recovery-code MFA

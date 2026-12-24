@@ -24,6 +24,21 @@ func deletionOperation() identity.FeatureOperation {
 	return identity.FeatureOperation{Owner: "organization", OperationID: string(Delete), SchemaID: "organization-deletion", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
 }
 
+// DeletionClose is the reconciler's terminal closure of an admitted deletion.
+// It is a record-subject command of a deployment service account: no user is
+// its subject and no session authorizes it. The operation ID is also the
+// reconciler's exact authorization action on the organization resource.
+const DeletionClose Operation = "organization.deletion.close"
+
+func deletionClosureOperation() identity.FeatureOperation {
+	return identity.OrganizationDeletionCloseOperation()
+}
+
+// DeletionClosedEvent is the single lifecycle event of every closure. The
+// closure status (deleted or archived-held) is in the closure row and audit
+// record; the kernel event itself carries only scalar version facts.
+const DeletionClosedEvent = identity.OrganizationDeletionClosedEvent
+
 func deletionPlanOperation() identity.FeatureOperation {
 	return identity.FeatureOperation{Owner: "organization", OperationID: string(RetainDeletionPlan), SchemaID: "organization-deletion-plan", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
 }

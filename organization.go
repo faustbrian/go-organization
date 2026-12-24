@@ -69,6 +69,9 @@ func (o Operation) Descriptor() identity.FeatureOperation {
 	if o == RetainDeletionPlan {
 		return deletionPlanOperation()
 	}
+	if o == DeletionClose {
+		return deletionClosureOperation()
+	}
 	if o == ActiveSet {
 		return session.OrganizationSelectionOperation()
 	}
