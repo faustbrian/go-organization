@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -389,5 +390,59 @@ func TestDeletionPlanServiceFailsClosedWithADisabledIndexGuard(t *testing.T) {
 	}
 	if err := newDeletionPlanServiceError(t, f); !errors.Is(err, organization.ErrUnavailable) {
 		t.Fatal("the deletion plan service started with a disabled index guard", err)
+	}
+}
+
+func TestDeletionPlanServiceFailsClosedWithoutTheLookupIndex(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	if _, err := f.pool.Raw().Exec(f.ctx, `DROP INDEX organization.organization_deletion_plan_lookup`); err != nil {
+		t.Fatal(err)
+	}
+	if err := newDeletionPlanServiceError(t, f); !errors.Is(err, organization.ErrUnavailable) {
+		t.Fatal("the deletion plan service started without its lookup index", err)
+	}
+	// A non-unique index under the same name is not the lookup index.
+	if _, err := f.pool.Raw().Exec(f.ctx, `CREATE INDEX organization_deletion_plan_lookup ON organization.deletion_plans(tenant_id,organization_id,organization_version,plan_digest)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := newDeletionPlanServiceError(t, f); !errors.Is(err, organization.ErrUnavailable) {
+		t.Fatal("the deletion plan service accepted a non-unique lookup index", err)
+	}
+}
+
+func TestDeletionAdmissionCitesOneOfTwoPlansForTheSameVersion(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d := archivedDeletionCase(t, f, true, organization.OrganizationHoldInitializeUnheld)
+	cascade, err := organization.NewCascadeID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := identity.NewIdempotencyKey([]byte("deletion-plan-retain-second"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := d.retain
+	second.IdempotencyKey, second.Key.CascadeID = key, cascade
+	second.Proof = issueLifecycleProof(t, f.ctx, f.proofOwner, f.auth(d.tenant, "owner"), identity.UserID(transferUser("owner")), 1, organization.Delete)
+	custody, err := d.service.Retain(f.ctx, second)
+	if err != nil {
+		t.Fatal("retain a second plan for the same version", err)
+	}
+	_, plan, err := custody.Original()
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := plan.Digest()
+	var plans int
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*)::int FROM organization.deletion_plans WHERE tenant_id=$1 AND organization_version=$2::numeric`, d.tenant, strconv.FormatUint(d.retain.OrganizationVersion, 10)).Scan(&plans); err != nil || plans != 2 || digest == d.digest {
+		t.Fatal("two plans for the same version were not indexed apart", plans, err)
+	}
+	result, err := d.admitWith(t, nativeDeletionPlanService(t, f), "second-plan", func(r *organizationpg.DeletionAdmissionRequest) { r.PlanDigest = digest })
+	if err != nil || result.Cascade == nil || result.Cascade.CascadeID != cascade {
+		t.Fatal("the second plan was not admitted", err)
+	}
+	var admitted string
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT cascade_id FROM organization.deletion_cascades WHERE tenant_id=$1`, d.tenant).Scan(&admitted); err != nil || admitted != string(cascade) {
+		t.Fatal("the cascade row does not carry the cited plan's cascade", admitted, err)
 	}
 }

@@ -11,26 +11,47 @@ import (
 // DeletionPlanIndexMigrationSource adds organization.deletion_plans, the
 // append-only index of acknowledged retained deletion plans. Retain writes a
 // row once its request-key mapping is acknowledged, and Admit locates the
-// plan by its key and digest there. Apply it before selecting Retain or
-// Admit. It creates one new empty table with its guards in the same step,
+// plan there by organization, version and digest. Apply both steps before
+// selecting Retain or Admit.
+//
+// Version creates one new empty table with its guards in the same step,
 // scans and rewrites nothing, and its SQL does not depend on any other
 // optional selection, so its checksum is the same in every apply order.
 // Rows are never updated or deleted, and TRUNCATE is refused.
-type DeletionPlanIndexMigrationSource struct{ Version migrations.Version }
+//
+// LookupVersion builds organization_deletion_plan_lookup, the unique
+// (tenant, organization, organization version, plan digest) index Admit
+// reads, concurrently and outside a transaction. It enforces that a cited
+// digest names at most one plan. A failed concurrent build must be dropped
+// and rebuilt explicitly; NewDeletionPlanService refuses an absent or
+// invalid index.
+type DeletionPlanIndexMigrationSource struct {
+	// Version identifies the table and guard step.
+	Version migrations.Version
+	// LookupVersion identifies the concurrent unique lookup-index build.
+	LookupVersion migrations.Version
+}
 
 func (s DeletionPlanIndexMigrationSource) Load(ctx context.Context) ([]migrations.Migration, error) {
-	if ctx == nil || s.Version == 0 || s.Version > migrations.Version(math.MaxInt64) {
+	if ctx == nil || s.Version == 0 || s.Version >= s.LookupVersion || s.LookupVersion > migrations.Version(math.MaxInt64) {
 		return nil, organization.ErrInvalidInput
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	m, err := migrations.NewMigration(s.Version, "organization_deletion_plans", migrations.TransactionModeDefault, deletionPlanIndexSchemaSQL, "")
+	table, err := migrations.NewMigration(s.Version, "organization_deletion_plans", migrations.TransactionModeDefault, deletionPlanIndexSchemaSQL, "")
 	if err != nil {
 		return nil, organization.ErrUnavailable
 	}
-	return []migrations.Migration{m}, nil
+	lookup, err := migrations.NewMigration(s.LookupVersion, "organization_deletion_plan_lookup", migrations.TransactionModeNone, deletionPlanLookupIndexSQL, "")
+	if err != nil {
+		return nil, organization.ErrUnavailable
+	}
+	return []migrations.Migration{table, lookup}, nil
 }
+
+const deletionPlanLookupIndexSQL = `CREATE UNIQUE INDEX CONCURRENTLY organization_deletion_plan_lookup
+ON organization.deletion_plans(tenant_id,organization_id,organization_version,plan_digest);`
 
 const deletionPlanIndexSchemaSQL = `SET LOCAL lock_timeout='2s';
 SET LOCAL statement_timeout='5s';

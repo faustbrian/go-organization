@@ -73,7 +73,8 @@ func (unavailableDeletionAdmission) ReadDeletionPlan(context.Context, organizati
 }
 
 // The constructor reads the catalog once and fails closed (ErrUnavailable)
-// unless organization.deletion_plans exists with both of its guards.
+// unless organization.deletion_plans exists with both of its guards and its
+// valid unique lookup index.
 func NewDeletionPlanService(ctx context.Context, source *OperationService, c DeletionPlanConfig) (*DeletionPlanService, error) {
 	if ctx == nil || source == nil || source.state == nil || c.Primary == nil || !c.Primary.Matches(string(organization.Delete), c.Profile.ProofAudience) {
 		return nil, organization.ErrInvalidInput
@@ -99,10 +100,13 @@ func NewDeletionPlanService(ctx context.Context, source *OperationService, c Del
 	return &DeletionPlanService{operations: state, config: c}, nil
 }
 
-// The index table and both guard triggers from DeletionPlanIndexMigrationSource.
+// The index table, both guard triggers and the valid unique lookup index from
+// DeletionPlanIndexMigrationSource.
 const deletionPlanIndexReadySQL = `SELECT to_regclass('organization.deletion_plans') IS NOT NULL AND
  (SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgrelid=to_regclass('organization.deletion_plans') AND NOT tgisinternal AND tgenabled<>'D'
-  AND tgname IN('organization_deletion_plan_guard','organization_deletion_plan_truncate_guard'))=2`
+  AND tgname IN('organization_deletion_plan_guard','organization_deletion_plan_truncate_guard'))=2 AND
+ EXISTS(SELECT 1 FROM pg_catalog.pg_index WHERE indexrelid=to_regclass('organization.organization_deletion_plan_lookup')
+  AND indrelid=to_regclass('organization.deletion_plans') AND indisunique AND indisvalid AND indisready AND indpred IS NULL AND indexprs IS NULL AND indnatts=4)`
 
 // Retain acknowledges one immutable native input mapping. Its preparation
 // callback performs bounded current reads and envelope encryption only. No risk
@@ -193,9 +197,10 @@ func (s *DeletionPlanService) original(ctx context.Context, r DeletionPlanReques
 }
 
 // indexPlan records an acknowledged retained plan in organization.deletion_plans
-// once, so admission can locate it by key and digest. It runs only after the
-// request-key mapping is acknowledged; a retry of Retain writes it if a crash
-// came between. A different plan under the same key is a conflict.
+// once, so admission can locate it by organization, version and digest. It
+// runs only after the request-key mapping is acknowledged; a retry of Retain
+// writes it if a crash came between. A different plan under the same key is a
+// conflict.
 func (s *DeletionPlanService) indexPlan(ctx context.Context, b identity.CommandBinding, plan organization.DeletionPlan) error {
 	spec, err := plan.Spec()
 	if err != nil {

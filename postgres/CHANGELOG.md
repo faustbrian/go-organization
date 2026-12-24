@@ -3,29 +3,29 @@
 ## Unreleased
 
 - Breaking: deletion admission cites its plan by organization, version and
-  digest, as v1's delete request does. `DeletionAdmissionRequest.Key` is
-  replaced by `OrganizationID`; Admit reads the cascade key from the index
-  row matching the digest. A digest not indexed for the organization at that
-  version is a stale or unknown plan (`ErrConflict`). Admit returns
-  `DeletionAdmissionResult`: the receipt plus, for a committed admission, the
-  generation-bound cascade it admitted as deletion-pending.
-
-- Breaking: deletion admission cites its plan by key. `DeletionAdmissionRequest`
-  drops `Plan` (the original Retain request) for `Key` and
-  `OrganizationVersion`, which with `PlanDigest` cite the plan exactly as
-  Retain returned it. `DeletionPlanIndexMigrationSource` adds the append-only
-  `organization.deletion_plans` index (INSERT-only and TRUNCATE guards in the
-  introducing step; its SQL depends on no other selection). Retain writes the
+  digest, as v1's delete request does. `DeletionAdmissionRequest` drops
+  `Plan` (the original Retain request) for `OrganizationID` and
+  `OrganizationVersion`, which with `PlanDigest` cite the plan as Retain
+  returned it. `DeletionPlanIndexMigrationSource` adds the append-only
+  `organization.deletion_plans` index: `Version` creates the table with its
+  INSERT-only and TRUNCATE guards in the same step (its SQL depends on no
+  other selection), and `LookupVersion` builds the unique
+  (tenant, organization, organization version, plan digest) lookup index
+  concurrently, so a cited digest names at most one plan. Retain writes the
   acknowledged plan there once, and a retry writes it after a lost write.
   Admit checks the owner and delete policy first, then reads the indexed
-  plan: an unknown key is `ErrForbidden`, and another digest, version or
-  consumer manifest is a stale plan (`ErrConflict`). Any current owner can
-  admit a retained plan with their own fresh delete proof. Apply the index
-  migration before using Retain or Admit: `NewDeletionPlanService` now takes
-  a context and fails closed (`ErrUnavailable`) unless the index exists with
-  both guards enabled. Admission requires the plan's archive time to equal
-  the organization's own archive time under the row lock, so the
-  restoration window never rests on the index alone.
+  plan and takes its cascade key from that row; a digest not indexed for the
+  organization at that version, or one that no longer rebuilds under the
+  current consumer manifest, is a stale or unknown plan (`ErrConflict`). Any
+  current owner can admit a retained plan with their own fresh delete proof.
+  Admission requires the plan's archive time to equal the organization's own
+  archive time under the row lock, so the restoration window never rests on
+  the index alone. Admit returns `DeletionAdmissionResult`: the receipt plus,
+  for a committed admission, the generation-bound cascade it admitted as
+  deletion-pending. Apply both index steps before using Retain or Admit:
+  `NewDeletionPlanService` now takes a context and fails closed
+  (`ErrUnavailable`) unless the table, both guards and a valid unique lookup
+  index exist.
 
 - Native organization deletion admission. `DeletionCascadeMigrationSource`
   adds the append-only `organization.deletion_cascades` table, the

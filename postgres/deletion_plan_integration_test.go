@@ -44,7 +44,7 @@ func deletionPlanFixture(t *testing.T) *ownerFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plans, err := (organizationpg.DeletionPlanIndexMigrationSource{Version: 350}).Load(f.ctx)
+	plans, err := (organizationpg.DeletionPlanIndexMigrationSource{Version: 350, LookupVersion: 351}).Load(f.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
