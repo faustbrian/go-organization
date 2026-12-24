@@ -29,7 +29,7 @@ func deletionPreparationFixture(t *testing.T) (*organization.DeletionPreparer, o
 	}
 	var consumers []organization.DeletionConsumerContract
 	for _, id := range organization.OrganizationDeletionConsumers() {
-		consumers = append(consumers, organization.DeletionConsumerContract{ID: id, Version: 1})
+		consumers = append(consumers, organization.NewDeletionConsumerContract(id, 1))
 	}
 	plan, err := organization.NewDeletionPlan(organization.DeletionPlanSpec{Key: organization.DeletionPlanKey{TenantID: a.TenantID, OrganizationID: "org", CascadeID: key, Generation: 1}, OrganizationVersion: 7, ProfileVersion: 1, ArchivedAt: at.now.Add(-organization.DeletionRestoreWindow), ConsumerManifestVersion: "organization-delete-v1", Consumers: consumers})
 	if err != nil {

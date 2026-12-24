@@ -67,8 +67,13 @@ func NewDeletionPreparer(s *Service, r DeletionPlanReader, c DeletionPreparation
 	if s == nil || s.sessions == nil || nilValue(r) || err != nil || c.Version != 1 || !validOwnerTransferAudience(c.ProofAudience) || !safeID(c.ConsumerManifestVersion) {
 		return nil, ErrInvalidInput
 	}
-	for _, required := range OrganizationDeletionConsumers() {
-		if !slices.ContainsFunc(consumers, func(v DeletionConsumerContract) bool { return v.ID == required }) {
+	// The manifest names the organization owner and only catalog consumers;
+	// which of them are installed is the composition's decision.
+	if !slices.ContainsFunc(consumers, func(v DeletionConsumerContract) bool { return v.ID == "organization" }) {
+		return nil, ErrInvalidInput
+	}
+	for _, c := range consumers {
+		if !slices.Contains(OrganizationDeletionConsumers(), c.ID) {
 			return nil, ErrInvalidInput
 		}
 	}

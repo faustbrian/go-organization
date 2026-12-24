@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Breaking: a deletion manifest names the organization owner and only the
+  installed catalog consumers, frozen per cascade at admission, so a consumer
+  installed later never blocks an older cascade. `DeletionConsumerContract`
+  gains `External`, which exactly `OrganizationDeletionExternalConsumers`
+  (sso and scim) carry: only their unsupported external deletes can be waived.
+  The plan digest binds the flag, so plans retained earlier no longer open.
+  `NewDeletionConsumerContract` sets it from the catalog.
+
 - Add `DeletionClose`, the organization.deletion.close operation that closes
   an admitted deletion. It is the go-identity record-subject descriptor of a
   deployment service account: no session or user subject authorizes it, and

@@ -50,18 +50,43 @@ const (
 	DeletionTombstoneLifetime = 30 * 24 * time.Hour
 )
 
-// OrganizationDeletionConsumers returns the required catalog owners. The
-// composition/native owner must additionally validate actual registration and
-// capture every installed extension in its immutable versioned manifest.
+// OrganizationDeletionConsumers returns the consumer catalog. A deployment's
+// manifest names the organization owner and every installed catalog consumer;
+// it is frozen per cascade at admission, so a consumer installed later never
+// blocks an older cascade.
 func OrganizationDeletionConsumers() []string {
 	return []string{"organization", "identity/session", "identity/session/valkey", "identity/apikey", "identity/apikey/valkey", "identity/impersonation", "sso", "scim", "scim/organization", "oauth-server", "oauth-server/oidc", "identity/delivery", "authorization", "authorization/valkey", "audit"}
 }
 
+// OrganizationDeletionExternalConsumers returns the catalog consumers whose
+// deletion includes an operation at an external provider, so an unsupported
+// external delete may be waived (LIFECYCLE_CASCADES.md, "Cascade generation,
+// acknowledgements, holds, and waivers"). It follows the cascade matrix: only
+// the enterprise provider (sso: "a provider revocation/deletion result remains
+// pending, rejected, unsupported, or outcome-unknown") and the SCIM connection
+// (scim: "external/provider cleanup remains named pending, rejected,
+// unsupported, or outcome-unknown") name an external operation. Every other
+// consumer, scim/organization's local mapping included, is a required
+// local-authority consumer and can never be waived.
+func OrganizationDeletionExternalConsumers() []string {
+	return []string{"scim", "sso"}
+}
+
 // DeletionConsumerContract captures an exact required consumer version, not an
 // acknowledgement, registration, waiver or permission to omit another owner.
+// External marks a consumer whose unsupported external delete the privacy
+// administrator may waive; only OrganizationDeletionExternalConsumers may set
+// it, and each of them must.
 type DeletionConsumerContract struct {
-	ID      string
-	Version uint64
+	ID       string
+	Version  uint64
+	External bool
+}
+
+// NewDeletionConsumerContract returns the contract of a catalog consumer at
+// version, external exactly when the catalog says so.
+func NewDeletionConsumerContract(id string, version uint64) DeletionConsumerContract {
+	return DeletionConsumerContract{ID: id, Version: version, External: slices.Contains(OrganizationDeletionExternalConsumers(), id)}
 }
 
 // DeletionPlanKey selects one original plan/cascade identity and generation for
@@ -148,7 +173,7 @@ func deletionConsumers(in []DeletionConsumerContract) ([]DeletionConsumerContrac
 	out := slices.Clone(in)
 	slices.SortFunc(out, func(a, b DeletionConsumerContract) int { return strings.Compare(a.ID, b.ID) })
 	for i, c := range out {
-		if len(c.ID) < 1 || len(c.ID) > 128 || c.Version == 0 || i > 0 && out[i-1].ID == c.ID {
+		if len(c.ID) < 1 || len(c.ID) > 128 || c.Version == 0 || i > 0 && out[i-1].ID == c.ID || c.External != slices.Contains(OrganizationDeletionExternalConsumers(), c.ID) {
 			return nil, ErrInvalidInput
 		}
 		for _, b := range []byte(c.ID) {
@@ -179,6 +204,11 @@ func deletionDigest(s DeletionPlanSpec) DeletionPlanDigest {
 	for _, c := range s.Consumers {
 		text(c.ID)
 		number(c.Version)
+		external := uint64(0)
+		if c.External {
+			external = 1
+		}
+		number(external)
 	}
 	var out DeletionPlanDigest
 	copy(out[:], h.Sum(nil))
