@@ -54,6 +54,8 @@ const (
 // manifest names the organization owner and every installed catalog consumer;
 // it is frozen per cascade at admission, so a consumer installed later never
 // blocks an older cascade.
+// A plan binds the manifest it was retained under: once the installed set
+// changes, admitting that plan fails its digest check and the owner re-plans.
 func OrganizationDeletionConsumers() []string {
 	return []string{"organization", "identity/session", "identity/session/valkey", "identity/apikey", "identity/apikey/valkey", "identity/impersonation", "sso", "scim", "scim/organization", "oauth-server", "oauth-server/oidc", "identity/delivery", "authorization", "authorization/valkey", "audit"}
 }

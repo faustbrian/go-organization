@@ -16,6 +16,7 @@ import (
 	identity "github.com/faustbrian/go-identity"
 	organization "github.com/faustbrian/go-organization"
 	organizationpg "github.com/faustbrian/go-organization/postgres"
+	"github.com/jackc/pgx/v5"
 )
 
 const deletionReconciler = "AAAAAAAAAAAAAAAAAAAACA"
@@ -137,10 +138,12 @@ func TestDeletionClosureWaitsForEveryAcknowledgementThenDeletes(t *testing.T) {
 	d, cascade := admittedDeletion(t, f, func(tenant string) { f.add(t, tenant, "member", organization.RoleMember, 1) })
 	s := deletionClosureService(t, f, true)
 	for _, statement := range []string{
+		`INSERT INTO organization.team_identities(tenant_id,organization_id,team_id) VALUES($1,$2,'closure-team') ON CONFLICT DO NOTHING`,
 		`INSERT INTO organization.teams(tenant_id,organization_id,team_id,name,version) VALUES($1,$2,'closure-team','Private team',1)`,
 		`INSERT INTO organization.team_memberships(tenant_id,organization_id,team_id,user_id,state,version,organization_member_version) SELECT tenant_id,organization_id,'closure-team',user_id,'active',1,1 FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND role='member'`,
 		`INSERT INTO organization.custom_roles(tenant_id,organization_id,role_id,name,version,state,statements) VALUES($1,$2,'closure-role','Private role',1,'active','[]')`,
 		`INSERT INTO organization.role_bindings(tenant_id,organization_id,role_id,user_id,version,organization_member_version,state) SELECT tenant_id,organization_id,'closure-role',user_id,1,1,'active' FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND role='member'`,
+		`INSERT INTO organization.team_role_bindings(tenant_id,organization_id,team_id,role_id,version,state) VALUES($1,$2,'closure-team','closure-role',1,'active')`,
 	} {
 		if _, err := f.pool.Raw().Exec(f.ctx, statement, d.tenant, string(metadataOrganization)); err != nil {
 			t.Fatal("seed organization data", err)
@@ -171,7 +174,7 @@ func TestDeletionClosureWaitsForEveryAcknowledgementThenDeletes(t *testing.T) {
 	}
 	d.closureAudit(t, got, "deleted")
 	var teamMembers, roleBindings, liveRoles, namedTeams, namedRoles int
-	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT (SELECT count(*)::int FROM organization.team_memberships WHERE tenant_id=$1 AND state='active'),(SELECT count(*)::int FROM organization.role_bindings WHERE tenant_id=$1 AND state='active'),
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT (SELECT count(*)::int FROM organization.team_memberships WHERE tenant_id=$1 AND state='active'),(SELECT count(*)::int FROM organization.role_bindings WHERE tenant_id=$1 AND state='active')+(SELECT count(*)::int FROM organization.team_role_bindings WHERE tenant_id=$1 AND state='active'),
  (SELECT count(*)::int FROM organization.custom_roles WHERE tenant_id=$1 AND state<>'deleted'),(SELECT count(*)::int FROM organization.teams WHERE tenant_id=$1 AND name<>'deleted'),(SELECT count(*)::int FROM organization.custom_roles WHERE tenant_id=$1 AND name<>'deleted')`, d.tenant).Scan(&teamMembers, &roleBindings, &liveRoles, &namedTeams, &namedRoles); err != nil || teamMembers+roleBindings+liveRoles+namedTeams+namedRoles != 0 {
 		t.Fatal("the deletion left organization data", teamMembers, roleBindings, liveRoles, namedTeams, namedRoles, err)
 	}
@@ -474,8 +477,16 @@ func TestDeletionClosureCompletesLocallyWithAWaivedExternalLimitation(t *testing
 		t.Fatal("the local deletion did not erase", state, name, active)
 	}
 	d.closureAudit(t, got, "completed-local-with-external-limitation")
-	if err := d.waive(t, cascade, "scim"); err == nil {
-		t.Fatal("a waiver was recorded after closure")
+	var before int
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*)::int FROM organization.deletion_waivers WHERE tenant_id=$1`, d.tenant).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.waive(t, cascade, "scim"); err == nil || !strings.Contains(err.Error(), "organization deletion is closed") {
+		t.Fatal("a waiver was recorded after closure", err)
+	}
+	var after int
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*)::int FROM organization.deletion_waivers WHERE tenant_id=$1`, d.tenant).Scan(&after); err != nil || after != before {
+		t.Fatal("a refused waiver after closure was recorded", before, after, err)
 	}
 }
 
@@ -498,5 +509,48 @@ func TestDeletionClosureWaiverBindsTheWaivedAcknowledgement(t *testing.T) {
 	}
 	if got, err := d.close(t, s, cascade); err != nil || got.Status != organization.CascadeDeletionPending {
 		t.Fatal("a waiver of an earlier acknowledgement closed the deletion", got.Status, err)
+	}
+}
+
+// A REPEATABLE READ consumer whose snapshot predates a closure is refused as
+// a conflict, not left to commit beside it: its lock on the closed
+// organization row fails serialization.
+func TestDeletionClosureRefusesARepeatableReadAcknowledgementAfterClosure(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d, cascade := admittedDeletion(t, f, nil)
+	s := deletionClosureService(t, f, true)
+	spec := d.acknowledgementSpec(t, s, cascade, "audit", identity.LifecycleAcknowledgementApplied, 7)
+	ack, err := identity.SealLifecycleAcknowledgementV1(spec, deletionEvidenceKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := f.pool.Raw().BeginTx(f.ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = consumer.Rollback(context.WithoutCancel(f.ctx)) }()
+	if _, err = consumer.Exec(f.ctx, `SELECT 1 FROM organization.organizations WHERE tenant_id=$1`, d.tenant); err != nil {
+		t.Fatal(err)
+	}
+	// Another owner closes the deletion after the consumer's snapshot.
+	if _, err = f.pool.Raw().Exec(f.ctx, `WITH closed AS (INSERT INTO organization.deletion_closures(tenant_id,organization_id,cascade_id,generation,status,organization_version,hold_version,command_id,closed_at) VALUES($1,$2,$3,$4::numeric,6,1,1,'AAAAAAAAAAAAAAAAAAAAAA',clock_timestamp()) RETURNING 1)
+UPDATE organization.organizations SET version=version+1 WHERE tenant_id=$1 AND organization_id=$2 AND EXISTS(SELECT 1 FROM closed)`, d.tenant, string(metadataOrganization), string(cascade.CascadeID), cascade.Generation); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Acknowledge(f.ctx, consumer, identity.TenantID(d.tenant), metadataOrganization, ack); !errors.Is(err, organization.ErrConflict) {
+		t.Fatal("a repeatable-read acknowledgement after closure was not a conflict", err)
+	}
+}
+
+// A future-dated acknowledgement cannot outrank later ones: the database
+// refuses an occurred_at beyond a small clock skew.
+func TestDeletionClosureRefusesAFutureDatedAcknowledgement(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d, cascade := admittedDeletion(t, f, nil)
+	s := deletionClosureService(t, f, true)
+	spec := d.acknowledgementSpec(t, s, cascade, "audit", identity.LifecycleAcknowledgementApplied, 7)
+	spec.OccurredAtMicroseconds = time.Now().Add(time.Hour).UnixMicro()
+	if err := d.acknowledgeSpec(t, s, spec); !errors.Is(err, organization.ErrInvalidInput) {
+		t.Fatal("a future-dated acknowledgement was recorded", err)
 	}
 }

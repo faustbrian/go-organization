@@ -130,7 +130,10 @@ func TestDeletionWaiverIsThePrivacyAdministratorsAuditedDecision(t *testing.T) {
 		t.Fatal("the waived deletion did not complete locally", closed.Status, err)
 	}
 	// After closure no further waiver is admitted.
-	if _, err := d.waiveAs(t, waivers, organizationHoldPrivacyAdmin, cascade, "scim", limited, "after-close"); err == nil {
-		t.Fatal("a waiver was recorded after closure")
+	if _, err := d.waiveAs(t, waivers, organizationHoldPrivacyAdmin, cascade, "scim", limited, "after-close"); !errors.Is(err, organization.ErrConflict) {
+		t.Fatal("a waiver after closure was not a conflict", err)
+	}
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*)::int FROM organization.deletion_waivers WHERE tenant_id=$1`, d.tenant).Scan(&recorded); err != nil || recorded != 1 {
+		t.Fatal("a refused waiver after closure was recorded", recorded, err)
 	}
 }
