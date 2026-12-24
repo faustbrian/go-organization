@@ -36,6 +36,11 @@ var (
 	ErrLastOwner = errors.New("organization: last owner")
 	// ErrLimit denies a configured organization or membership cardinality limit.
 	ErrLimit = errors.New("organization: limit exceeded")
+	// ErrHoldUninitialized refuses organization deletion while the
+	// organization's legal hold was never initialized (Unknown). It is a
+	// definite refusal, not an outage: the operator initializes the hold
+	// unheld through the organization hold owner, then retries deletion.
+	ErrHoldUninitialized = errors.New("organization: legal hold uninitialized")
 	// ErrUnavailable redacts dependency, invalid-output and panic diagnostics.
 	ErrUnavailable = errors.New("organization: unavailable")
 	// ErrSensitiveSerialization prevents implicit export of runtime custody.
@@ -864,7 +869,7 @@ func publicError(ctx context.Context, err error) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	for _, known := range []error{context.Canceled, context.DeadlineExceeded, ErrInvalidInput, ErrForbidden, ErrConflict, ErrLastOwner, ErrLimit, ErrUnavailable} {
+	for _, known := range []error{context.Canceled, context.DeadlineExceeded, ErrInvalidInput, ErrForbidden, ErrConflict, ErrLastOwner, ErrLimit, ErrHoldUninitialized, ErrUnavailable} {
 		if errors.Is(err, known) {
 			return known
 		}

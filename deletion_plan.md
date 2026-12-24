@@ -62,6 +62,17 @@ authentic one-use action proof in the one original transaction.
 
 ## Holds, pending work and closure
 
+The plan observation carries the organization's current legal-hold record.
+Only Unheld admits deletion. Preparation carries the record into its input;
+the native owner reads the hold again under the organization row lock and
+journals the refusal as an audited terminal outcome: Held denies with
+`ErrForbidden`, and Unknown, the state of every organization the hold
+migration found and of every organization created since, refuses with the
+typed `ErrHoldUninitialized`.
+The operator step is `OrganizationHoldService.Change` with
+`OrganizationHoldInitializeUnheld`, performed by the configured privacy
+administrator; deletion can then be retried.
+
 An already admitted pending, held, closed or unknown cascade requires original
 recovery; none permits a replacement preparation or implies cleanup succeeded.
 Current legal holds deny this hard-deletion preparation. Existing archival

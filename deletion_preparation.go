@@ -29,8 +29,12 @@ type DeletionPlanObservation struct {
 	Actor        Member
 	OwnerCount   uint64
 	State        LifecycleState
-	LegalHold    bool
-	Cascade      *LifecycleCascadeResult
+	// Hold is the organization's current legal-hold record. Only Unheld
+	// admits deletion. Preparation carries any valid record into the input;
+	// the native owner refuses Held, and Unknown with ErrHoldUninitialized, as
+	// audited terminal outcomes in its locked Work.
+	Hold    OrganizationHoldRecord
+	Cascade *LifecycleCascadeResult
 }
 
 // DeletionPlanReader is the original organization persistence owner's bounded
@@ -97,6 +101,7 @@ type DeletionPreparationInput struct {
 	Session                          session.GetResult
 	Authentication                   Authentication
 	Proof                            auth.ReauthenticationProof
+	Hold                             OrganizationHoldRecord
 	Reason                           string
 	ValidUntil                       time.Time
 	RestoreWindow, TombstoneLifetime time.Duration
@@ -162,7 +167,7 @@ func (p *DeletionPreparer) Prepare(ctx context.Context, r DeletionPrepareRequest
 	if err != nil {
 		return out, err
 	}
-	if second.Organization != first.Organization || second.Actor != first.Actor || second.OwnerCount != first.OwnerCount || second.Plan.Digest() != first.Plan.Digest() {
+	if second.Organization != first.Organization || second.Actor != first.Actor || second.OwnerCount != first.OwnerCount || second.Plan.Digest() != first.Plan.Digest() || second.Hold != first.Hold {
 		return out, ErrConflict
 	}
 	now := s.config.Clock.Now()
@@ -194,7 +199,7 @@ func (p *DeletionPreparer) Prepare(ctx context.Context, r DeletionPrepareRequest
 	}
 	return DeletionPreparation{input: &DeletionPreparationInput{
 		Binding: binding, Plan: first.Plan, Organization: first.Organization, Actor: first.Actor,
-		Session: original, Authentication: r.Authentication, Proof: r.Proof, Reason: r.Reason,
+		Session: original, Authentication: r.Authentication, Proof: r.Proof, Hold: first.Hold, Reason: r.Reason,
 		ValidUntil: deadline, RestoreWindow: DeletionRestoreWindow, TombstoneLifetime: DeletionTombstoneLifetime,
 	}}, nil
 }
@@ -215,9 +220,12 @@ func (p *DeletionPreparer) read(ctx context.Context, q DeletionPlanQuery, r Dele
 	if !validLifecycleOwner(view, Query{TenantID: q.Key.TenantID, OrganizationID: q.Key.OrganizationID, ActorID: q.ActorID}) || v.State != LifecycleArchived {
 		return DeletionPlanObservation{}, ErrForbidden
 	}
-	if v.LegalHold {
-		return DeletionPlanObservation{}, ErrForbidden
+	if v.Hold.Validate() != nil || v.Hold.TenantID != q.Key.TenantID || v.Hold.OrganizationID != q.Key.OrganizationID || v.Hold.OrganizationVersion != v.Organization.Version {
+		return DeletionPlanObservation{}, ErrUnavailable
 	}
+	// A placed or uninitialized hold is not refused here: the native owner
+	// reads the hold again under the organization row lock and journals the
+	// refusal as an audited terminal outcome (held, or ErrHoldUninitialized).
 	sameOriginalPlan := spec.Key == r.Key && v.Plan.Digest() == r.PlanDigest && spec.OrganizationVersion == r.OrganizationVersion && v.Organization.Version == spec.OrganizationVersion
 	sameSelectedProfile := spec.ProfileVersion == p.config.Version && spec.ConsumerManifestVersion == p.config.ConsumerManifestVersion && slices.Equal(spec.Consumers, p.config.Consumers)
 	if !sameOriginalPlan || !sameSelectedProfile {

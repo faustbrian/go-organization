@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `DeletionPlanObservation.Hold` replaces `LegalHold`: deletion preparation
+  carries the organization's legal-hold record into `DeletionPreparationInput`,
+  and the native owner refuses a placed hold (`ErrForbidden`) or an
+  uninitialized one (new typed `ErrHoldUninitialized`) as audited terminal
+  outcomes in its locked Work. `ErrHoldUninitialized` is a definite refusal,
+  not an outage; the privacy administrator initializes the hold unheld, then
+  deletion is retried.
+
 - Organization legal holds are controlled by a configured membership-free,
   tenant-bound privacy administrator (`OrganizationHoldProfile.ActorID`). The
   hold read and preparation no longer require that actor to be a current

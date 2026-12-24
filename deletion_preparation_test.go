@@ -36,7 +36,8 @@ func deletionPreparationFixture(t *testing.T) (*organization.DeletionPreparer, o
 		t.Fatal(err)
 	}
 	owner.view.Organization.Active = false
-	reader := &deletionPlanReader{observation: organization.DeletionPlanObservation{Plan: plan, Organization: owner.view.Organization, Actor: owner.view.Actor, OwnerCount: owner.view.OwnerCount, State: organization.LifecycleArchived}}
+	hold := organization.OrganizationHoldRecord{TenantID: owner.view.Organization.TenantID, OrganizationID: owner.view.Organization.ID, OrganizationVersion: owner.view.Organization.Version, Version: 1, State: organization.OrganizationHoldUnheld}
+	reader := &deletionPlanReader{observation: organization.DeletionPlanObservation{Plan: plan, Organization: owner.view.Organization, Actor: owner.view.Actor, OwnerCount: owner.view.OwnerCount, State: organization.LifecycleArchived, Hold: hold}}
 	p, err := organization.NewDeletionPreparer(s, reader, organization.DeletionPreparationConfig{Version: 1, ProofAudience: "organization-action", ConsumerManifestVersion: "organization-delete-v1", Consumers: consumers})
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +56,7 @@ func TestDeletionPreparationReadsOriginalPlanWithoutMutation(t *testing.T) {
 		t.Fatal("current archived owner could not prepare exact original deletion plan", err)
 	}
 	in, err := prepared.Input()
-	if err != nil || in.Plan.Digest() != req.PlanDigest || in.Binding.OperationID != string(organization.Delete) || in.Binding.SchemaID != "organization-deletion" || in.Binding.RecordID != "org" || in.Binding.UserID != "actor" || in.Proof != req.Proof || in.RestoreWindow != organization.DeletionRestoreWindow || in.TombstoneLifetime != organization.DeletionTombstoneLifetime || reader.reads != 2 || owner.writes != 0 {
+	if err != nil || in.Plan.Digest() != req.PlanDigest || in.Binding.OperationID != string(organization.Delete) || in.Binding.SchemaID != "organization-deletion" || in.Binding.RecordID != "org" || in.Binding.UserID != "actor" || in.Proof != req.Proof || in.RestoreWindow != organization.DeletionRestoreWindow || in.TombstoneLifetime != organization.DeletionTombstoneLifetime || in.Hold != reader.observation.Hold || reader.reads != 2 || owner.writes != 0 {
 		t.Fatal("preparation changed plan/proof scope or mutated", err)
 	}
 	if string(policy.last.Request.Action) != string(organization.Delete) || policy.last.Request.Resource.ID != "org" {
@@ -64,15 +65,15 @@ func TestDeletionPreparationReadsOriginalPlanWithoutMutation(t *testing.T) {
 }
 
 func TestDeletionPreparationDeniesHeldForeignAndChangedOriginalPlan(t *testing.T) {
-	for _, mode := range []string{"held", "foreign-plan", "changed-digest", "generation", "pending", "held-cascade", "closed", "same-plan-changed-after-policy"} {
+	for _, mode := range []string{"hold-foreign", "foreign-plan", "changed-digest", "generation", "pending", "held-cascade", "closed", "same-plan-changed-after-policy"} {
 		t.Run(mode, func(t *testing.T) {
 			p, req, reader, owner, policy, _ := deletionPreparationFixture(t)
 			want := organization.ErrConflict
 			spec, _ := reader.observation.Plan.Spec()
 			switch mode {
-			case "held":
-				reader.observation.LegalHold = true
-				want = organization.ErrForbidden
+			case "hold-foreign":
+				reader.observation.Hold.OrganizationID = "other"
+				want = organization.ErrUnavailable
 			case "foreign-plan":
 				spec.Key.TenantID = "foreign"
 				reader.observation.Plan, _ = organization.NewDeletionPlan(spec)
@@ -160,5 +161,28 @@ func TestDeletionPlanOwnsCanonicalConsumerSnapshot(t *testing.T) {
 	reordered, err := organization.NewDeletionPlan(retained)
 	if err != nil || reordered.Digest() != digest {
 		t.Fatal("equivalent consumer ordering changed canonical plan", err)
+	}
+}
+
+// Preparation carries a placed or uninitialized hold into the input instead of
+// refusing it: the native owner refuses it in its locked Work, so the refusal
+// is journaled as an audited terminal outcome.
+func TestDeletionPreparationCarriesTheHoldForTheNativeRefusal(t *testing.T) {
+	for name, hold := range map[string]struct {
+		state   organization.OrganizationHoldState
+		version uint64
+	}{"held": {organization.OrganizationHoldHeld, 2}, "uninitialized": {organization.OrganizationHoldUnknown, 0}} {
+		t.Run(name, func(t *testing.T) {
+			p, req, reader, owner, _, _ := deletionPreparationFixture(t)
+			reader.observation.Hold.State, reader.observation.Hold.Version = hold.state, hold.version
+			prepared, err := p.Prepare(t.Context(), req)
+			if err != nil || owner.writes != 0 {
+				t.Fatal("preparation refused instead of carrying the hold", err)
+			}
+			in, err := prepared.Input()
+			if err != nil || in.Hold != reader.observation.Hold {
+				t.Fatal("the prepared input lost the observed hold", err)
+			}
+		})
 	}
 }
