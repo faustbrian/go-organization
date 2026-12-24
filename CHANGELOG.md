@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- With `Config.MFAPassword`, the active organization service also admits a
+  completed password/TOTP session for selecting, clearing and reading the
+  active organization and for active roles. OTP and recovery-code MFA
+  sessions, passkey and OAuth sessions are still refused.
+
 - With `Config.MFAPassword`, owner transfer and lifecycle accept a completed
   password/TOTP session's TOTP step-up proof, whose purpose is the action
   itself, beside the single-factor password proof.

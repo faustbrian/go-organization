@@ -116,8 +116,10 @@ func (s *Service) authenticateActive(ctx context.Context, a Authentication) (ses
 	if err != nil || observed.ValidateAt(s.config.Clock.Now()) != nil || spec.TenantID != a.TenantID || spec.Authentication.Kind != session.AuthenticationVerified || spec.Authentication.Proof.Method != "password" || spec.Authentication.Proof.Assurance != authentication.AssuranceSingleFactor {
 		return session.GetResult{}, session.SessionSpec{}, ErrForbidden
 	}
+	// A completed password/TOTP session is admitted only when MFAPassword
+	// selects it; its native owner fences the factor in the same Work.
 	v, err := spec.Authority.Bindings()
-	if err != nil || v.Factor.Present || v.Passkey.Present {
+	if err != nil || v.Passkey.Present || v.Factor.Present && !s.mfaPasswordSession(observed.Session, spec) {
 		return session.GetResult{}, session.SessionSpec{}, ErrForbidden
 	}
 	if _, err := observed.Session.CSRFState().Bindings(); err == nil {
