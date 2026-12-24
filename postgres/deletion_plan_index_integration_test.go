@@ -32,7 +32,7 @@ func (d deletionCase) admitWith(t *testing.T, service *organizationpg.DeletionPl
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := organizationpg.DeletionAdmissionRequest{Authentication: d.f.auth(d.tenant, "owner"), IdempotencyKey: key, Key: d.retain.Key, OrganizationVersion: d.retain.OrganizationVersion, PlanDigest: d.digest, Proof: issueLifecycleProof(t, d.f.ctx, d.f.proofOwner, d.f.auth(d.tenant, "owner"), identity.UserID(transferUser("owner")), 1, organization.Delete), Reason: "maintenance", CorrelationID: "deletion-admit"}
+	r := organizationpg.DeletionAdmissionRequest{Authentication: d.f.auth(d.tenant, "owner"), IdempotencyKey: key, OrganizationID: d.retain.Key.OrganizationID, OrganizationVersion: d.retain.OrganizationVersion, PlanDigest: d.digest, Proof: issueLifecycleProof(t, d.f.ctx, d.f.proofOwner, d.f.auth(d.tenant, "owner"), identity.UserID(transferUser("owner")), 1, organization.Delete), Reason: "maintenance", CorrelationID: "deletion-admit"}
 	mutate(&r)
 	return service.Admit(d.f.ctx, r, "127.0.0.1")
 }
@@ -92,7 +92,7 @@ func TestDeletionPlanIndexRetainRetryIndexesAfterALostWrite(t *testing.T) {
 	if _, err := f.pool.Raw().Exec(f.ctx, `BEGIN; SET LOCAL session_replication_role=replica; DELETE FROM organization.deletion_plans; COMMIT`); err != nil {
 		t.Fatal("drop the index row", err)
 	}
-	if _, err := d.admit(t, "unindexed"); !errors.Is(err, organization.ErrForbidden) {
+	if _, err := d.admit(t, "unindexed"); !errors.Is(err, organization.ErrConflict) {
 		t.Fatal("an unindexed plan was admitted", err)
 	}
 	if _, err := d.service.Retain(f.ctx, d.retain); err != nil {
@@ -113,15 +113,28 @@ func TestDeletionAdmissionRefusesAStaleOrUnknownPlan(t *testing.T) {
 	if _, err := d.admitWith(t, service, "wrong-digest", func(r *organizationpg.DeletionAdmissionRequest) { r.PlanDigest[0] ^= 0xff }); !errors.Is(err, organization.ErrConflict) {
 		t.Fatal("a plan cited with another digest was admitted", err)
 	}
-	other, err := organization.NewCascadeID()
+	// A genuine plan digest for another cascade key of this organization and
+	// version is not indexed: no plan is inferred from caller input.
+	profile := nativeDeletionProfile()
+	spec, err := (func() (organization.DeletionPlanSpec, error) {
+		var archivedAt time.Time
+		if err := f.pool.Raw().QueryRow(f.ctx, `SELECT archived_at FROM organization.deletion_plans WHERE tenant_id=$1`, d.tenant).Scan(&archivedAt); err != nil {
+			return organization.DeletionPlanSpec{}, err
+		}
+		other, err := organization.NewCascadeID()
+		key := d.retain.Key
+		key.CascadeID = other
+		return organization.DeletionPlanSpec{Key: key, OrganizationVersion: d.retain.OrganizationVersion, ProfileVersion: 1, ArchivedAt: archivedAt.UTC(), ConsumerManifestVersion: profile.ConsumerManifestVersion, Consumers: profile.Consumers}, err
+	})()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.admitWith(t, service, "unknown-key", func(r *organizationpg.DeletionAdmissionRequest) { r.Key.CascadeID = other }); !errors.Is(err, organization.ErrForbidden) {
-		t.Fatal("an unknown plan key was admitted", err)
+	unindexed, err := organization.NewDeletionPlan(spec)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := d.admitWith(t, service, "other-generation", func(r *organizationpg.DeletionAdmissionRequest) { r.Key.Generation = 2 }); !errors.Is(err, organization.ErrForbidden) {
-		t.Fatal("another plan generation was admitted", err)
+	if _, err := d.admitWith(t, service, "unindexed-key", func(r *organizationpg.DeletionAdmissionRequest) { r.PlanDigest = unindexed.Digest() }); !errors.Is(err, organization.ErrConflict) {
+		t.Fatal("a plan for an unindexed cascade key was admitted", err)
 	}
 	if _, err := d.admitWith(t, driftedDeletionPlanService(t, f), "drifted-profile", func(*organizationpg.DeletionAdmissionRequest) {}); !errors.Is(err, organization.ErrConflict) {
 		t.Fatal("a plan retained under another consumer manifest was admitted", err)
@@ -323,22 +336,18 @@ func TestDeletionPlanIndexRefusesAKeyOfAnotherOrganizationOrAnotherDigest(t *tes
 	}
 }
 
-func TestDeletionAdmissionAnswersNonOwnersIdenticallyForKnownAndUnknownKeys(t *testing.T) {
+func TestDeletionAdmissionAnswersNonOwnersIdenticallyForKnownAndUnknownPlans(t *testing.T) {
 	f := deletionAdmissionFixture(t)
 	d := archivedDeletionCaseWith(t, f, true, func(tenant string) {
 		f.add(t, tenant, "member", organization.RoleMember, 1)
 	}, organization.OrganizationHoldInitializeUnheld)
-	unknown, err := organization.NewCascadeID()
-	if err != nil {
-		t.Fatal(err)
-	}
 	service := nativeDeletionPlanService(t, f)
 	for _, caller := range []string{"member", "outsider"} {
 		auth := f.auth(d.tenant, caller)
 		_, known := d.admitWith(t, service, caller+"-known", func(r *organizationpg.DeletionAdmissionRequest) { r.Authentication = auth })
 		_, absent := d.admitWith(t, service, caller+"-unknown", func(r *organizationpg.DeletionAdmissionRequest) {
 			r.Authentication = auth
-			r.Key.CascadeID = unknown
+			r.PlanDigest[0] ^= 0xff
 		})
 		if known == nil || absent == nil || known.Error() != absent.Error() || errors.Is(known, organization.ErrForbidden) != errors.Is(absent, organization.ErrForbidden) {
 			t.Fatal("a non-owner can tell a known plan key from an unknown one", caller, known, absent)

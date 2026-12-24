@@ -235,25 +235,29 @@ SELECT plan_digest FROM inserted
 UNION ALL SELECT plan_digest FROM organization.deletion_plans WHERE tenant_id=$1 AND organization_id=$2 AND cascade_id=$3 AND generation=$4::numeric
 LIMIT 1`
 
-// indexedPlan reads the retained plan indexed under key and rebuilds it
-// with the current profile's consumers. It is a stale plan (ErrConflict)
-// when the stored or rebuilt digest differs from the cited one or the
-// version differs; an absent key is ErrForbidden.
-func (s *DeletionPlanService) indexedPlan(ctx context.Context, key organization.DeletionPlanKey, version uint64, cited organization.DeletionPlanDigest) (organization.DeletionPlan, error) {
-	var organizationVersion, profileVersion, manifest string
+// indexedPlan reads the retained plan indexed for the organization at
+// version with the cited digest, which covers its cascade key, and rebuilds
+// it with the current profile's consumers. No such row, or a rebuilt digest
+// that differs, is a stale or unknown plan (ErrConflict).
+func (s *DeletionPlanService) indexedPlan(ctx context.Context, tenant identity.TenantID, org organization.ID, version uint64, cited organization.DeletionPlanDigest) (organization.DeletionPlan, error) {
+	var cascade, generation, profileVersion, manifest string
 	var archivedAt time.Time
-	var stored []byte
-	err := s.operations.source.participant.repository.pool.Raw().QueryRow(ctx, `SELECT organization_version::text,profile_version::text,archived_at,consumer_manifest_version,plan_digest FROM organization.deletion_plans WHERE tenant_id=$1 AND organization_id=$2 AND cascade_id=$3 AND generation=$4::numeric`,
-		string(key.TenantID), string(key.OrganizationID), string(key.CascadeID), strconv.FormatUint(key.Generation, 10)).Scan(&organizationVersion, &profileVersion, &archivedAt, &manifest, &stored)
+	err := s.operations.source.participant.repository.pool.Raw().QueryRow(ctx, `SELECT cascade_id,generation::text,profile_version::text,archived_at,consumer_manifest_version FROM organization.deletion_plans WHERE tenant_id=$1 AND organization_id=$2 AND organization_version=$3::numeric AND plan_digest=$4`,
+		string(tenant), string(org), strconv.FormatUint(version, 10), cited[:]).Scan(&cascade, &generation, &profileVersion, &archivedAt, &manifest)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return organization.DeletionPlan{}, organization.ErrForbidden
+		return organization.DeletionPlan{}, organization.ErrConflict
 	}
 	if err != nil {
 		return organization.DeletionPlan{}, storageError(ctx, err)
 	}
-	if !bytes.Equal(stored, cited[:]) || organizationVersion != strconv.FormatUint(version, 10) || profileVersion != strconv.FormatUint(s.config.Profile.Version, 10) {
+	if profileVersion != strconv.FormatUint(s.config.Profile.Version, 10) {
 		return organization.DeletionPlan{}, organization.ErrConflict
 	}
+	n, err := positive(generation)
+	if err != nil {
+		return organization.DeletionPlan{}, organization.ErrUnavailable
+	}
+	key := organization.DeletionPlanKey{TenantID: tenant, OrganizationID: org, CascadeID: organization.CascadeID(cascade), Generation: n}
 	plan, err := organization.NewDeletionPlan(organization.DeletionPlanSpec{Key: key, OrganizationVersion: version, ProfileVersion: s.config.Profile.Version, ArchivedAt: archivedAt.UTC(), ConsumerManifestVersion: manifest, Consumers: s.config.Profile.Consumers})
 	if err != nil {
 		return organization.DeletionPlan{}, organization.ErrUnavailable
@@ -400,16 +404,16 @@ func (DeletionPlanCustody) MarshalText() ([]byte, error) {
 	return nil, organization.ErrSensitiveSerialization
 }
 
-// admittedFor reports whether this exact plan's deletion was admitted. The
+// admittedFor reports whether the cited plan's deletion was admitted. The
 // organization version moves exactly once at admission, so only then may a
-// replay locate the plan one version past it.
+// replay locate the plan one version past it. The digest covers the key.
 func (s *DeletionPlanService) admittedFor(ctx context.Context, r DeletionPlanRequest, digest organization.DeletionPlanDigest) bool {
 	var admitted bool
 	err := s.operations.source.participant.repository.pool.Raw().QueryRow(ctx, `SELECT to_regclass('organization.deletion_cascades') IS NOT NULL`).Scan(&admitted)
 	if err != nil || !admitted {
 		return false
 	}
-	err = s.operations.source.participant.repository.pool.Raw().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM organization.deletion_cascades WHERE tenant_id=$1 AND organization_id=$2 AND cascade_id=$3 AND generation=$4::numeric AND organization_version=$5::numeric AND plan_digest=$6)`,
-		string(r.Key.TenantID), string(r.Key.OrganizationID), string(r.Key.CascadeID), strconv.FormatUint(r.Key.Generation, 10), strconv.FormatUint(r.OrganizationVersion, 10), digest[:]).Scan(&admitted)
+	err = s.operations.source.participant.repository.pool.Raw().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM organization.deletion_cascades WHERE tenant_id=$1 AND organization_id=$2 AND organization_version=$3::numeric AND plan_digest=$4)`,
+		string(r.Key.TenantID), string(r.Key.OrganizationID), strconv.FormatUint(r.OrganizationVersion, 10), digest[:]).Scan(&admitted)
 	return err == nil && admitted
 }

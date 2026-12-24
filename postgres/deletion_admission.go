@@ -20,15 +20,15 @@ import (
 )
 
 // DeletionAdmissionRequest admits the deletion of one archived organization
-// against a plan retained earlier with Retain. Key, OrganizationVersion and
-// PlanDigest cite that plan exactly as Retain returned it; admission locates
-// it in the deletion plan index, so the retaining request and its proof are
-// not needed. Proof is a fresh delete-action password proof that admission
+// against a plan retained earlier with Retain. OrganizationID,
+// OrganizationVersion and PlanDigest cite that plan as Retain returned it;
+// admission locates it in the deletion plan index by digest, which covers the
+// plan's cascade key, so the retaining request and its proof are not needed. Proof is a fresh delete-action password proof that admission
 // consumes. IdempotencyKey must differ from the Retain key.
 type DeletionAdmissionRequest struct {
 	Authentication        organization.Authentication
 	IdempotencyKey        identity.IdempotencyKey
-	Key                   organization.DeletionPlanKey
+	OrganizationID        organization.ID
 	OrganizationVersion   uint64
 	PlanDigest            organization.DeletionPlanDigest
 	Proof                 auth.ReauthenticationProof
@@ -41,9 +41,9 @@ type DeletionAdmissionRequest struct {
 // existing deletion cascade and an Unheld legal hold equal to the prepared
 // one, consumes the proof, advances the organization version and writes the
 // deletion cascade row with audit and outbox. The cited plan must be indexed
-// with the same version and digest, and must rebuild to that digest under the
-// current profile; otherwise it is a stale plan (ErrConflict). An unknown
-// plan key is ErrForbidden. A placed hold is an audited terminal refusal
+// for the organization at that version with that digest, and must rebuild to
+// that digest under the current profile; otherwise it is a stale or unknown
+// plan (ErrConflict). A placed hold is an audited terminal refusal
 // (ErrForbidden); an uninitialized hold is an audited terminal refusal with
 // ErrHoldUninitialized, until the privacy administrator runs
 // OrganizationHoldService.Change with OrganizationHoldInitializeUnheld.
@@ -51,10 +51,10 @@ type DeletionAdmissionRequest struct {
 // stays archived: the cascade row is the deletion-pending state, and terminal
 // closure is separate.
 func (s *DeletionPlanService) Admit(ctx context.Context, r DeletionAdmissionRequest, network string) (organization.StoreResult, error) {
-	if ctx == nil || s == nil || s.operations == nil || r.PlanDigest == (organization.DeletionPlanDigest{}) || !validLifecycleCode(r.Reason) || !scope(r.CorrelationID) || r.Key.Validate() != nil || r.Key.TenantID != r.Authentication.TenantID || r.OrganizationVersion == 0 || r.OrganizationVersion == ^uint64(0) {
+	if ctx == nil || s == nil || s.operations == nil || r.PlanDigest == (organization.DeletionPlanDigest{}) || !validLifecycleCode(r.Reason) || !scope(r.CorrelationID) || !scope(string(r.OrganizationID)) || r.OrganizationVersion == 0 || r.OrganizationVersion == ^uint64(0) {
 		return organization.StoreResult{}, organization.ErrInvalidInput
 	}
-	cited := DeletionPlanRequest{Authentication: r.Authentication, Key: r.Key, OrganizationVersion: r.OrganizationVersion, CorrelationID: r.CorrelationID}
+	cited := DeletionPlanRequest{Authentication: r.Authentication, Key: organization.DeletionPlanKey{TenantID: r.Authentication.TenantID, OrganizationID: r.OrganizationID}, OrganizationVersion: r.OrganizationVersion, CorrelationID: r.CorrelationID}
 	bounded, cancel := context.WithTimeout(ctx, s.operations.source.config.Core.MaximumDuration)
 	// The owner and delete-policy check comes first, so the index answers
 	// nothing to a caller who may not delete this organization.
@@ -62,7 +62,7 @@ func (s *DeletionPlanService) Admit(ctx context.Context, r DeletionAdmissionRequ
 		cancel()
 		return organization.StoreResult{}, err
 	}
-	plan, err := s.indexedPlan(bounded, r.Key, r.OrganizationVersion, r.PlanDigest)
+	plan, err := s.indexedPlan(bounded, r.Authentication.TenantID, r.OrganizationID, r.OrganizationVersion, r.PlanDigest)
 	cancel()
 	if err != nil {
 		return organization.StoreResult{}, err

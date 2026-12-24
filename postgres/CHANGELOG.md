@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Breaking: deletion admission cites its plan by organization, version and
+  digest, as v1's delete request does. `DeletionAdmissionRequest.Key` is
+  replaced by `OrganizationID`; Admit reads the cascade key from the index
+  row matching the digest. A digest not indexed for the organization at that
+  version is a stale or unknown plan (`ErrConflict`).
+
 - Breaking: deletion admission cites its plan by key. `DeletionAdmissionRequest`
   drops `Plan` (the original Retain request) for `Key` and
   `OrganizationVersion`, which with `PlanDigest` cite the plan exactly as
