@@ -35,6 +35,14 @@ type DeletionAdmissionRequest struct {
 	Reason, CorrelationID string
 }
 
+// DeletionAdmissionResult is Admit's receipt and, for a committed admission,
+// the generation-bound cascade it admitted as deletion-pending. A same-key
+// replay reports the original admission, not the cascade's current status.
+type DeletionAdmissionResult struct {
+	organization.StoreResult
+	Cascade *organization.LifecycleCascadeResult
+}
+
 // Admit atomically admits authority-denying deletion as deletion-pending: in
 // one Work it locks the organization row, requires the archived organization
 // at the plan's version, its current owner, an elapsed restoration window, no
@@ -50,9 +58,9 @@ type DeletionAdmissionRequest struct {
 // A same-key retry returns the original receipt or refusal. The organization
 // stays archived: the cascade row is the deletion-pending state, and terminal
 // closure is separate.
-func (s *DeletionPlanService) Admit(ctx context.Context, r DeletionAdmissionRequest, network string) (organization.StoreResult, error) {
+func (s *DeletionPlanService) Admit(ctx context.Context, r DeletionAdmissionRequest, network string) (DeletionAdmissionResult, error) {
 	if ctx == nil || s == nil || s.operations == nil || r.PlanDigest == (organization.DeletionPlanDigest{}) || !validLifecycleCode(r.Reason) || !scope(r.CorrelationID) || !scope(string(r.OrganizationID)) || r.OrganizationVersion == 0 || r.OrganizationVersion == ^uint64(0) {
-		return organization.StoreResult{}, organization.ErrInvalidInput
+		return DeletionAdmissionResult{}, organization.ErrInvalidInput
 	}
 	cited := DeletionPlanRequest{Authentication: r.Authentication, Key: organization.DeletionPlanKey{TenantID: r.Authentication.TenantID, OrganizationID: r.OrganizationID}, OrganizationVersion: r.OrganizationVersion, CorrelationID: r.CorrelationID}
 	bounded, cancel := context.WithTimeout(ctx, s.operations.source.config.Core.MaximumDuration)
@@ -60,22 +68,22 @@ func (s *DeletionPlanService) Admit(ctx context.Context, r DeletionAdmissionRequ
 	// nothing to a caller who may not delete this organization.
 	if _, _, err := s.observe(bounded, cited, &r.PlanDigest); err != nil {
 		cancel()
-		return organization.StoreResult{}, err
+		return DeletionAdmissionResult{}, err
 	}
 	plan, err := s.indexedPlan(bounded, r.Authentication.TenantID, r.OrganizationID, r.OrganizationVersion, r.PlanDigest)
 	cancel()
 	if err != nil {
-		return organization.StoreResult{}, err
+		return DeletionAdmissionResult{}, err
 	}
 	spec, err := plan.Spec()
 	if err != nil {
-		return organization.StoreResult{}, organization.ErrUnavailable
+		return DeletionAdmissionResult{}, organization.ErrUnavailable
 	}
 	source := s.operations.source
 	reader := &deletionAdmissionReader{repository: source.participant.repository, plan: plan}
 	preparer, err := organization.NewDeletionPreparer(source.core, reader, s.config.Profile)
 	if err != nil {
-		return organization.StoreResult{}, organization.ErrInvalidInput
+		return DeletionAdmissionResult{}, organization.ErrInvalidInput
 	}
 	admission := &deletionAdmissionInvocation{owner: s}
 	p := &operationInvocation{state: s.operations, op: organization.Delete, deletionAdmission: admission}
@@ -96,7 +104,11 @@ func (s *DeletionPlanService) Admit(ctx context.Context, r DeletionAdmissionRequ
 			// mapping folds it into a conflict.
 			return result, holdRefusal(err)
 		})
-	return result, deletionAdmissionError(ctx, err)
+	out := DeletionAdmissionResult{StoreResult: result}
+	if result.Receipt.Outcome == identity.CommitOutcomeCommitted {
+		out.Cascade = &organization.LifecycleCascadeResult{CascadeID: spec.Key.CascadeID, Generation: spec.Key.Generation, Status: organization.CascadeDeletionPending}
+	}
+	return out, deletionAdmissionError(ctx, err)
 }
 
 // deletionAdmissionError keeps the audited hold refusals distinct.

@@ -135,7 +135,7 @@ func (d deletionCase) initializeHold(t *testing.T, change organization.Organizat
 	}
 }
 
-func (d deletionCase) admit(t *testing.T, label string) (organization.StoreResult, error) {
+func (d deletionCase) admit(t *testing.T, label string) (organizationpg.DeletionAdmissionResult, error) {
 	t.Helper()
 	key, err := identity.NewIdempotencyKey([]byte("deletion-admit-" + label))
 	if err != nil {
@@ -166,6 +166,9 @@ func TestDeletionAdmissionAdmitsAnUnheldOrganizationOnce(t *testing.T) {
 	first, err := nativeDeletionPlanService(t, f).Admit(f.ctx, r, "127.0.0.1")
 	if err != nil || first.Receipt.Outcome != identity.CommitOutcomeCommitted || first.Receipt.Feature == nil || first.Receipt.Feature.Operation != organization.Delete.Descriptor() {
 		t.Fatal("an unheld archived organization was not admitted for deletion", err)
+	}
+	if first.Cascade == nil || first.Cascade.CascadeID != d.retain.Key.CascadeID || first.Cascade.Generation != d.retain.Key.Generation || first.Cascade.Status != organization.CascadeDeletionPending || first.Cascade.Validate() != nil {
+		t.Fatal("the admission did not report its deletion-pending cascade", first.Cascade)
 	}
 	if again, err := nativeDeletionPlanService(t, f).Admit(f.ctx, r, "127.0.0.1"); err != nil || !reflect.DeepEqual(again, first) {
 		t.Fatal("a repeated admission changed its receipt", err)

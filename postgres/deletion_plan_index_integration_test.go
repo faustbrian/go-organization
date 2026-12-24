@@ -26,7 +26,7 @@ func (d deletionCase) indexed(t *testing.T) (int, []byte) {
 	return n, digest
 }
 
-func (d deletionCase) admitWith(t *testing.T, service *organizationpg.DeletionPlanService, label string, mutate func(*organizationpg.DeletionAdmissionRequest)) (organization.StoreResult, error) {
+func (d deletionCase) admitWith(t *testing.T, service *organizationpg.DeletionPlanService, label string, mutate func(*organizationpg.DeletionAdmissionRequest)) (organizationpg.DeletionAdmissionResult, error) {
 	t.Helper()
 	key, err := identity.NewIdempotencyKey([]byte("deletion-admit-" + label))
 	if err != nil {
