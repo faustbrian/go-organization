@@ -44,3 +44,24 @@ func TestObservationJudgedAtDatabaseTimeWithinTheStampLead(t *testing.T) {
 		t.Fatal("foreign query admitted:", err)
 	}
 }
+
+// JudgingInstant refuses a zero reading or a zero stamp even when no stamp
+// leads the reading, so the zero guards are exercised on their own.
+func TestJudgingInstantRefusesZeroTimes(t *testing.T) {
+	stamped := time.Date(2026, time.December, 23, 12, 0, 0, 0, time.UTC)
+	if _, ok := JudgingInstant(time.Time{}); ok {
+		t.Fatal("zero reading with no stamps admitted")
+	}
+	if _, ok := JudgingInstant(time.Time{}, time.Time{}); ok {
+		t.Fatal("zero reading with a zero stamp admitted")
+	}
+	if _, ok := JudgingInstant(stamped, time.Time{}); ok {
+		t.Fatal("zero stamp admitted")
+	}
+	if at, ok := JudgingInstant(stamped, stamped.Add(-time.Second)); !ok || !at.Equal(stamped) {
+		t.Fatal("stamp behind the reading not judged at the reading", at, ok)
+	}
+	if at, ok := JudgingInstant(stamped, stamped.Add(MaximumStampLead)); !ok || !at.Equal(stamped.Add(MaximumStampLead)) {
+		t.Fatal("stamp at the maximum lead not judged at the stamp", at, ok)
+	}
+}
