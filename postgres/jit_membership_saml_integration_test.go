@@ -318,9 +318,7 @@ func TestSAMLProviderJITMembershipSharesOriginalWork(t *testing.T) {
 			mode = "later-failure"
 		}
 		t.Run(mode, func(t *testing.T) {
-			user := identity.UserID("saml-jit-" + mode)
-			account := kernel.ProviderAccountAdmission{Account: identity.Account{ID: identity.AccountID("saml-account-" + mode), TenantID: tenant, UserID: user, Provider: "sso.saml.v1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Issuer: "urn:example:saml:idp", Subject: "saml-subject-" + mode, Version: 1}, SocialLinkVersion: 1, Credential: kernel.CredentialAdmission{Credential: identity.CredentialRef{ID: identity.CredentialID("saml-ref-" + mode), TenantID: tenant, UserID: user, Kind: identity.CredentialProvider, Owner: "sso", Version: 1}, UserAuthorityVersion: 1, IdentifierAuthorityVersion: 1, CredentialAuthorityVersion: 1}}
-			intent := kernel.SSOSAMLJITIntent{Account: account, Email: identity.Identifier{ID: identity.IdentifierID("saml-email-" + mode), UserID: user, Kind: identity.IdentifierEmail, CanonicalValue: mode + "@enterprise.example", DisplayValue: mode + "@enterprise.example", Verified: true, Version: 1, NormalizationProfile: "canonical-email", NormalizationVersion: 1}, ComparisonProfile: "canonical-email-v1", JITPolicyVersion: 1, MembershipPolicyVersion: 1, ValidUntil: time.Now().UTC().Add(15 * time.Second).Truncate(time.Microsecond)}
+			user, intent := samlJITIntent(tenant, mode)
 			owner := &samlJITMembershipOwner{domain: domain, repository: repository, intent: intent, failAfterMembership: laterFailure}
 			coordinator, plan := samlJITMembershipCommand(t, f, directory, owner)
 			before := int(owner.membership.ExpectedOrganizationVersion() - 1)
@@ -362,4 +360,12 @@ func TestSAMLProviderJITMembershipSharesOriginalWork(t *testing.T) {
 			}
 		})
 	}
+}
+
+// samlJITIntent is the SAML JIT intent for a fresh user named after mode.
+func samlJITIntent(tenant identity.TenantID, mode string) (identity.UserID, kernel.SSOSAMLJITIntent) {
+	user := identity.UserID("saml-jit-" + mode)
+	account := kernel.ProviderAccountAdmission{Account: identity.Account{ID: identity.AccountID("saml-account-" + mode), TenantID: tenant, UserID: user, Provider: "sso.saml.v1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Issuer: "urn:example:saml:idp", Subject: "saml-subject-" + mode, Version: 1}, SocialLinkVersion: 1, Credential: kernel.CredentialAdmission{Credential: identity.CredentialRef{ID: identity.CredentialID("saml-ref-" + mode), TenantID: tenant, UserID: user, Kind: identity.CredentialProvider, Owner: "sso", Version: 1}, UserAuthorityVersion: 1, IdentifierAuthorityVersion: 1, CredentialAuthorityVersion: 1}}
+	intent := kernel.SSOSAMLJITIntent{Account: account, Email: identity.Identifier{ID: identity.IdentifierID("saml-email-" + mode), UserID: user, Kind: identity.IdentifierEmail, CanonicalValue: mode + "@enterprise.example", DisplayValue: mode + "@enterprise.example", Verified: true, Version: 1, NormalizationProfile: "canonical-email", NormalizationVersion: 1}, ComparisonProfile: "canonical-email-v1", JITPolicyVersion: 1, MembershipPolicyVersion: 1, ValidUntil: time.Now().UTC().Add(15 * time.Second).Truncate(time.Microsecond)}
+	return user, intent
 }

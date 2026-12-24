@@ -10,6 +10,7 @@ import (
 	identity "github.com/faustbrian/go-identity"
 	kernel "github.com/faustbrian/go-identity/postgres"
 	organization "github.com/faustbrian/go-organization"
+	"github.com/faustbrian/go-organization/postgres/internal/observationclock"
 )
 
 var _ organization.CredentialAuthorityReader = (*Repository)(nil)
@@ -17,8 +18,9 @@ var _ organization.CredentialAuthorityReader = (*Repository)(nil)
 // maximumStampLead bounds how far the application clock may run ahead of
 // database time when it stamps an observation. The database fence judges
 // only the stamps, so without this bound a clock that leads and then stops or
-// slows would keep an observation valid for as long as it leads.
-const maximumStampLead = 5 * time.Second
+// slows would keep an observation valid for as long as it leads. The fence
+// admits stamps within the same bound.
+const maximumStampLead = observationclock.MaximumStampLead
 
 // ObserveCredentialAuthority reads active organization ownership independently
 // of any creator. ActorID selects an actual current member and its scoped policy
@@ -174,10 +176,7 @@ FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND user
 	if err != nil {
 		return err
 	}
-	if o.Validate(q, now) != nil {
-		return identity.ForbiddenError{}
-	}
-	return nil
+	return observationclock.ValidateAtDatabaseTime(o, q, now)
 }
 
 func credentialAuthorityOrganizationQuery(b identity.CommandBinding, feature kernel.FeatureRegistration, lifecycle kernel.LifecyclePlan, providerDeletion *identity.Command, o organization.CredentialAuthorityObservation) (string, error) {

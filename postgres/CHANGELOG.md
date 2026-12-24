@@ -88,6 +88,14 @@
   joined before the archive returns; they must honour cancellation. Keyed
   archives notify once per call.
 
+- The credential authority fence (`RequireCredentialAuthority`,
+  `RequireProviderDeletionAuthority`), provider JIT membership and directory
+  membership no longer refuse an organization observation whose repository
+  clock leads database time. Their final checks judge the observation at the
+  later of database time and its stamps, admitting a lead of up to 5 seconds,
+  the same bound the observation itself enforces; its deadline is still
+  judged no earlier than database time.
+
 - Add `credentialauthority.Repository.ObserveCredentialEpoch` and
   `RequireCredentialEpoch`: an organization's state and credential epoch in
   any lifecycle state, with a same-Work FOR SHARE fence, so credential owners

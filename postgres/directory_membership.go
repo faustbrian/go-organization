@@ -101,12 +101,18 @@ type directoryMembershipUpdateState struct {
 // Its preflight freshness check on Organization uses the system clock; the
 // repository's apply-time checks use its configured clock and database time.
 func NewDirectoryMembershipUpdate(i DirectoryMembershipInput) (DirectoryMembershipUpdate, error) {
+	return newDirectoryMembershipUpdate(i, time.Now().UTC())
+}
+
+// newDirectoryMembershipUpdate is NewDirectoryMembershipUpdate with its
+// preflight freshness check judged at now.
+func newDirectoryMembershipUpdate(i DirectoryMembershipInput, now time.Time) (DirectoryMembershipUpdate, error) {
 	s := i.Source
 	recordID, err := s.RecordID()
 	if err != nil || !scope(string(i.ActorID)) {
 		return DirectoryMembershipUpdate{}, organization.ErrInvalidInput
 	}
-	if i.Organization.Validate(s.organizationQuery(), time.Now().UTC()) != nil ||
+	if i.Organization.Validate(s.organizationQuery(), now) != nil ||
 		(i.MemberVersion == 0) != (i.MemberAuthorizationVersion == 0) || i.ExpectedVersion == math.MaxUint64 ||
 		(i.MemberVersion == 0 && i.ExpectedVersion != 0) {
 		return DirectoryMembershipUpdate{}, organization.ErrInvalidInput

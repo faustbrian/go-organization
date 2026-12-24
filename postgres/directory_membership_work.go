@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"time"
 
 	authority "github.com/faustbrian/go-authorization/v3/postgres"
 	identity "github.com/faustbrian/go-identity"
 	kernel "github.com/faustbrian/go-identity/postgres"
 	organization "github.com/faustbrian/go-organization"
+	"github.com/faustbrian/go-organization/postgres/internal/observationclock"
 )
 
 // DirectoryMembershipLock retains the organization lock order in the invoking
@@ -242,10 +244,13 @@ func requireDirectoryMembershipDeadline(ctx context.Context, w kernel.Work, i Di
 	if err != nil {
 		return err
 	}
-	if i.Organization.Validate(i.Source.organizationQuery(), now) != nil {
-		return identity.ForbiddenError{}
-	}
-	return nil
+	return judgeDirectoryMembershipOrganizationAtDatabaseTime(i, now)
+}
+
+// judgeDirectoryMembershipOrganizationAtDatabaseTime judges the organization
+// observation, stamped on the repository clock, against database time now.
+func judgeDirectoryMembershipOrganizationAtDatabaseTime(i DirectoryMembershipInput, now time.Time) error {
+	return observationclock.ValidateAtDatabaseTime(i.Organization, i.Source.organizationQuery(), now)
 }
 
 // RequireDirectoryMembershipEffect rechecks the provisional contribution,
