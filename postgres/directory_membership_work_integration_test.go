@@ -95,9 +95,16 @@ func (*directoryMembershipWorkOwner) RecoverParticipant(context.Context, kernel.
 
 func directoryMembershipNativeWork(t *testing.T, f *orgFixture, p *directoryMembershipWorkOwner, input organizationpg.DirectoryMembershipInput) (*kernel.Coordinator, identity.Command, kernel.CommandPlan) {
 	t.Helper()
+	return directoryMembershipNativeWorkWith(t, f, p, input, organizationpg.NewDirectoryMembershipUpdate)
+}
+
+// directoryMembershipNativeWorkWith is directoryMembershipNativeWork with the
+// update built by prepare.
+func directoryMembershipNativeWorkWith(t *testing.T, f *orgFixture, p *directoryMembershipWorkOwner, input organizationpg.DirectoryMembershipInput, prepare func(organizationpg.DirectoryMembershipInput) (organizationpg.DirectoryMembershipUpdate, error)) (*kernel.Coordinator, identity.Command, kernel.CommandPlan) {
+	t.Helper()
 	var err error
 	p.input = input
-	p.update, err = organizationpg.NewDirectoryMembershipUpdate(input)
+	p.update, err = prepare(input)
 	if err != nil {
 		t.Fatal("prepare directory membership effect", err)
 	}
