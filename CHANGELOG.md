@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Add `DeletionWaiverPreparer` and `DeletionWaiverOperation`, the privacy
+  administrator's waiver of an external consumer's unsupported external
+  delete. It reuses the legal-hold profile's membership-free, tenant-bound
+  actor and requires `Update` on `DeletionWaiverResource`. Only a consumer
+  in `OrganizationDeletionExternalConsumers` whose latest acknowledgement of
+  the unclosed deletion is exactly the named `limited` /
+  `external-operation-unsupported` one is eligible; rejection, outage and
+  unknown outcomes never are.
+
 - Breaking: a deletion manifest names the organization owner and only the
   installed catalog consumers, frozen per cascade at admission, so a consumer
   installed later never blocks an older cascade. `DeletionConsumerContract`
