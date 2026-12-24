@@ -70,7 +70,7 @@ type DeletionPlanIndexTransactionalMigrationSource struct {
 // Load preserves the native source's validation and returns the unchanged
 // table step and one detached forward-only transactional lookup step.
 func (s DeletionPlanIndexTransactionalMigrationSource) Load(ctx context.Context) ([]migrations.Migration, error) {
-	steps, err := (DeletionPlanIndexMigrationSource{Version: s.Version, LookupVersion: s.LookupVersion}).Load(ctx)
+	steps, err := DeletionPlanIndexMigrationSource(s).Load(ctx)
 	if err != nil {
 		return nil, err
 	}
