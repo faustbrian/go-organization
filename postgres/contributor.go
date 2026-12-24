@@ -96,6 +96,7 @@ type Contributor struct {
 	deletionPlanCustody bool
 	organizationHold    *organizationHoldInvocation
 	deletionAdmission   *deletionAdmissionInvocation
+	deletionClosure     *deletionClosureInvocation
 	// Only an isolated natural-removal invocation selects optional exact-effect
 	// correlation. Ordinary explicit team commands keep their original INSERT.
 	naturalTeamRemove bool
@@ -221,10 +222,14 @@ const (
 	deletionPlanCommandField = "deletion-plan-command"
 )
 
-// FeatureAuditAttributes declares, for deletion admission only, the
-// retaining plan's actor and command on the admission's success audit. The
-// kernel copies them from the admission command's own fields.
+// FeatureAuditAttributes declares, for deletion admission, the retaining
+// plan's actor and command on the admission's success audit, and for
+// deletion closure its outcome. The kernel copies them from the command's own
+// fields.
 func (p *Contributor) FeatureAuditAttributes(op identity.FeatureOperation) []kernel.FeatureAuditAttribute {
+	if p != nil && p.deletionClosure != nil && op == organization.DeletionClose.Descriptor() {
+		return []kernel.FeatureAuditAttribute{{Key: "organization.deletion_closure", Field: "organization." + deletionClosureField, Kind: kernel.FeatureAuditSafeID, Required: true}}
+	}
 	if p == nil || p.deletionAdmission == nil || op != organization.Delete.Descriptor() {
 		return nil
 	}
@@ -247,6 +252,9 @@ func (p *Contributor) FeatureOperations() []identity.FeatureOperation {
 	}
 	if p != nil && p.deletionAdmission != nil {
 		ops = append(ops, organization.Delete.Descriptor())
+	}
+	if p != nil && p.deletionClosure != nil {
+		ops = append(ops, organization.DeletionClose.Descriptor())
 	}
 	if p != nil && p.organizationHold != nil {
 		ops = append(ops, organization.OrganizationHoldOperation())
@@ -329,6 +337,7 @@ type nativeCommand struct {
 	memberRoles                             organization.MemberRolesInput
 	hold                                    *organization.OrganizationHoldInput
 	deletion                                *organization.DeletionPreparationInput
+	closure                                 *deletionClosureInput
 }
 
 func text(name, value string) identity.FeatureField {
@@ -445,6 +454,9 @@ func (p *Contributor) decode(command identity.Command) (nativeCommand, error) {
 	}
 	if s.Operation == organization.OrganizationHoldOperation() {
 		return p.decodeOrganizationHold(command, s)
+	}
+	if s.Operation == organization.DeletionClose.Descriptor() {
+		return p.decodeDeletionClosure(command, s)
 	}
 	op := organization.Operation(s.Binding.OperationID)
 	// Original plan retention selects only the request-key codec. Deletion is
@@ -705,7 +717,13 @@ func (p *Contributor) ValidateFeatureCommand(command identity.Command, plan kern
 		return p.validateActiveTeamSelectionPlan(c, plan)
 	}
 	event, action := events(c.operation)
-	if plan.Feature == nil || plan.Feature.Contributor != p.Descriptor() || plan.Feature.Operation != c.spec.Operation || plan.SubjectType != "organization" || plan.Lifecycle == nil || plan.Lifecycle.EventType != event || plan.Lifecycle.BeforeVersion != c.org.Version || plan.Lifecycle.AfterVersion != commandOrganizationSuccessor(c) || len(plan.Audits) != 1 || plan.Audits[0].EventType != action || plan.Audits[0].RetentionClass != "protected" || plan.Delivery != nil || plan.CommandCounters == nil {
+	// A closure is the reconciler's record command: one closure event, its
+	// own operation as the audit action, and no risk counter.
+	counted := plan.CommandCounters != nil
+	if c.closure != nil {
+		event, action, counted = organization.DeletionClosedEvent, string(organization.DeletionClose), plan.CommandCounters == nil
+	}
+	if plan.Feature == nil || plan.Feature.Contributor != p.Descriptor() || plan.Feature.Operation != c.spec.Operation || plan.SubjectType != "organization" || plan.Lifecycle == nil || plan.Lifecycle.EventType != event || plan.Lifecycle.BeforeVersion != c.org.Version || plan.Lifecycle.AfterVersion != commandOrganizationSuccessor(c) || len(plan.Audits) != 1 || plan.Audits[0].EventType != action || plan.Audits[0].RetentionClass != "protected" || plan.Delivery != nil || !counted {
 		return organization.ErrInvalidInput
 	}
 	if p.ssoEvidence != nil {
@@ -916,6 +934,9 @@ func (p *Contributor) CheckFeatureCommit(ctx context.Context, w kernel.Work, com
 	c, e := p.decode(command)
 	if e != nil {
 		return e
+	}
+	if c.closure != nil {
+		return p.checkDeletionClosure(ctx, w, c)
 	}
 	if c.hold != nil {
 		if e = p.checkOrganizationHold(ctx, w, c); e != nil {

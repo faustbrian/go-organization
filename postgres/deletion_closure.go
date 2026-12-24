@@ -1,0 +1,603 @@
+package postgres
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/faustbrian/go-authorization/v3"
+	identity "github.com/faustbrian/go-identity"
+	kernel "github.com/faustbrian/go-identity/postgres"
+	organization "github.com/faustbrian/go-organization"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// DeletionCloseAction is the authorization action a deployment grants its
+// deletion reconciler service account on each organization it may close.
+const DeletionCloseAction authorization.Action = authorization.Action(organization.DeletionClose)
+
+// deletionRedactedName replaces a deleted organization's, team's or custom
+// role's name. The slug and domain claims keep their unique slots for the
+// tombstone lifetime.
+const deletionRedactedName = "deleted"
+
+// DeletionClosureConfig selects the deletion reconciler. ActorID is a
+// deployment service account, never a user; Authorization decides
+// DeletionCloseAction for it on each organization. Profile is the immutable
+// consumer manifest deletions were planned with.
+type DeletionClosureConfig struct {
+	ActorID       identity.ActorID
+	Authorization authorization.Service
+	Profile       organization.DeletionPreparationConfig
+}
+
+// DeletionClosureService records consumer acknowledgements of admitted
+// deletions and terminalizes them. It owns no process or goroutine; a worker
+// or Go caller runs Close, and no HTTP route reaches it.
+type DeletionClosureService struct {
+	operations *operationServiceState
+	config     DeletionClosureConfig
+	consumers  map[string]uint64
+}
+
+// NewDeletionClosureService validates the reconciler without IO.
+func NewDeletionClosureService(source *OperationService, c DeletionClosureConfig) (*DeletionClosureService, error) {
+	if source == nil || source.state == nil || !scope(string(c.ActorID)) || c.Authorization == nil || c.Profile.Version != 1 || len(c.Profile.Consumers) == 0 || !scope(c.Profile.ConsumerManifestVersion) {
+		return nil, organization.ErrInvalidInput
+	}
+	state := source.state()
+	if state == nil || state.source == nil || state.source.participant == nil || state.source.participant.config.Lifecycle.Version != 1 {
+		return nil, organization.ErrInvalidInput
+	}
+	consumers := make(map[string]uint64, len(c.Profile.Consumers))
+	for _, consumer := range c.Profile.Consumers {
+		if consumer.ID == "" || consumer.Version == 0 || consumer.Version > 1<<31-1 || consumers[consumer.ID] != 0 {
+			return nil, organization.ErrInvalidInput
+		}
+		consumers[consumer.ID] = consumer.Version
+	}
+	c.Profile.Consumers = slices.Clone(c.Profile.Consumers)
+	return &DeletionClosureService{operations: state, config: c, consumers: consumers}, nil
+}
+
+// Acknowledge records one consumer's acknowledgement in the consumer's own
+// transaction, so it commits with the consumer's mutation. The cascade must be
+// pending at exactly the acknowledged ID and generation, unclosed, and planned
+// with this manifest; the consumer and contract version must be in it, and
+// the acknowledgement must name the admission's lifecycle event (see
+// AdmissionEvent). A valid value is authenticated by its seal at
+// construction; the caller's consumer identity is trusted at this Go
+// boundary. A database guard serializes the insert with Close, so an
+// acknowledgement never commits beside a closure that did not count it. An
+// exact duplicate is idempotent.
+func (s *DeletionClosureService) Acknowledge(ctx context.Context, tx pgx.Tx, tenant identity.TenantID, org organization.ID, ack identity.LifecycleAcknowledgementV1) error {
+	if ctx == nil || s == nil || tx == nil || !scope(string(tenant)) || !scope(string(org)) || !ack.Valid() {
+		return organization.ErrInvalidInput
+	}
+	r := ack.Record()
+	if version, ok := s.consumers[r.ConsumerID]; !ok || version != uint64(r.ContractVersion) {
+		return organization.ErrForbidden
+	}
+	// The acknowledgement must name the admission's own lifecycle event. The
+	// insert trigger serializes against Close on the organization row, so an
+	// acknowledgement never commits beside a closure that did not count it.
+	var manifest, event string
+	var closed bool
+	err := tx.QueryRow(ctx, `SELECT p.consumer_manifest_version, EXISTS(SELECT 1 FROM organization.deletion_closures c WHERE c.tenant_id=d.tenant_id AND c.organization_id=d.organization_id), coalesce(encode(b.canonical_sha256,'hex'),'')
+FROM organization.deletion_cascades d JOIN organization.deletion_plans p ON p.tenant_id=d.tenant_id AND p.organization_id=d.organization_id AND p.cascade_id=d.cascade_id AND p.generation=d.generation AND p.plan_digest=d.plan_digest
+LEFT JOIN public.identity_outbox_bindings b ON b.tenant_id=d.tenant_id AND b.command_id=decode(translate(d.command_id,'-_','+/')||'==','base64') AND b.event_index=0
+WHERE d.tenant_id=$1 AND d.organization_id=$2 AND d.cascade_id=$3 AND d.generation=$4::numeric AND d.status=5 FOR SHARE OF d`,
+		string(tenant), string(org), string(r.CascadeID), strconv.FormatUint(r.Generation, 10)).Scan(&manifest, &closed, &event)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return organization.ErrConflict
+	}
+	if err != nil {
+		return storageError(ctx, err)
+	}
+	if closed || manifest != s.config.Profile.ConsumerManifestVersion {
+		return organization.ErrConflict
+	}
+	if r.EventProfile != identity.LifecycleEventKernelLifecycleSHA256V1 || event == "" || r.EventID != event {
+		return organization.ErrForbidden
+	}
+	var limitation *string
+	if r.LimitationCode != "" {
+		code := string(r.LimitationCode)
+		limitation = &code
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO organization.deletion_acknowledgements(tenant_id,organization_id,cascade_id,generation,consumer_id,contract_version,checkpoint,event_profile,event_id,event_schema_major,event_schema_minor,mutation_version,status,limitation_code,occurred_at,evidence_key_version,digest,acknowledged_at)
+VALUES($1,$2,$3,$4::numeric,$5,$6,$7::numeric,$8,$9,$10,$11,$12::numeric,$13,$14,$15,$16,$17,clock_timestamp()) ON CONFLICT DO NOTHING`,
+		string(tenant), string(org), string(r.CascadeID), strconv.FormatUint(r.Generation, 10), r.ConsumerID, int64(r.ContractVersion), strconv.FormatUint(r.CheckpointVersion, 10),
+		string(r.EventProfile), r.EventID, int32(r.EventSchemaMajor), int32(r.EventSchemaMinor), strconv.FormatUint(r.MutationVersion, 10), string(r.Status), limitation,
+		time.UnixMicro(r.OccurredAtMicroseconds).UTC(), int64(r.EvidenceKeyVersion), r.Digest[:])
+	if err != nil {
+		// The insert guard refuses an acknowledgement of a closed deletion.
+		var refused *pgconn.PgError
+		if errors.As(err, &refused) && refused.ConstraintName == "organization_deletion_acknowledgement_closed" {
+			return organization.ErrConflict
+		}
+		return storageError(ctx, err)
+	}
+	return nil
+}
+
+// AdmissionEvent returns the lifecycle event every acknowledgement of the
+// pending cascade must name: its profile and the hex canonical digest of the
+// admission's outbox event. It is unavailable once the cascade is not pending.
+func (s *DeletionClosureService) AdmissionEvent(ctx context.Context, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64) (identity.LifecycleEventProfileV1, string, error) {
+	if ctx == nil || s == nil || !scope(string(tenant)) || !scope(string(org)) || generation == 0 {
+		return "", "", organization.ErrInvalidInput
+	}
+	var event string
+	err := s.operations.source.participant.repository.pool.Raw().QueryRow(ctx, `SELECT encode(b.canonical_sha256,'hex') FROM organization.deletion_cascades d
+JOIN public.identity_outbox_bindings b ON b.tenant_id=d.tenant_id AND b.command_id=decode(translate(d.command_id,'-_','+/')||'==','base64') AND b.event_index=0
+WHERE d.tenant_id=$1 AND d.organization_id=$2 AND d.cascade_id=$3 AND d.generation=$4::numeric AND d.status=5`,
+		string(tenant), string(org), string(cascade), strconv.FormatUint(generation, 10)).Scan(&event)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", organization.ErrConflict
+	}
+	if err != nil {
+		return "", "", storageError(ctx, err)
+	}
+	return identity.LifecycleEventKernelLifecycleSHA256V1, event, nil
+}
+
+// DeletionCloseRequest selects one admitted cascade to terminalize.
+type DeletionCloseRequest struct {
+	TenantID       identity.TenantID
+	OrganizationID organization.ID
+	CascadeID      organization.CascadeID
+	Generation     uint64
+	CorrelationID  string
+}
+
+// DeletionCloseResult is the closure outcome. Status is DeletionPending while
+// a required acknowledgement is missing, pending, limited or outcome-unknown;
+// then nothing was written. A terminal status carries the closing receipt, or
+// for an already closed cascade the existing closure only.
+type DeletionCloseResult struct {
+	Status  organization.LifecycleCascadeStatus
+	Receipt organization.StoreResult
+}
+
+// deletionClosureInput is the closure intent the reconciler observed. The Work
+// re-reads every value under the organization row lock and refuses a change.
+type deletionClosureInput struct {
+	binding         identity.CommandBinding
+	organization    organization.Organization
+	cascade         organization.CascadeID
+	generation      uint64
+	hold            organization.OrganizationHoldRecord
+	status          organization.LifecycleCascadeStatus
+	acknowledgement [32]byte
+}
+
+type deletionClosureInvocation struct {
+	owner   *DeletionClosureService
+	input   *deletionClosureInput
+	command identity.Command
+}
+
+// Close terminalizes the cascade when it may close. Under the organization
+// row lock the Work re-reads the hold: Held or Unknown closes as
+// archived-held without erasing data. Otherwise every consumer in the
+// manifest must have acknowledged applied or not-applicable, and the
+// organization becomes a final 'deleted' tombstone: its name is redacted, its
+// memberships, team memberships and role bindings are removed and its custom
+// roles deleted, while its slug and domain claims keep their slots. A stale
+// generation or a changed observation cannot terminalize.
+func (s *DeletionClosureService) Close(ctx context.Context, r DeletionCloseRequest) (DeletionCloseResult, error) {
+	if ctx == nil || s == nil || !scope(string(r.TenantID)) || !scope(string(r.OrganizationID)) || r.Generation == 0 || !scope(r.CorrelationID) {
+		return DeletionCloseResult{}, organization.ErrInvalidInput
+	}
+	if _, err := organization.ParseCascadeID(string(r.CascadeID)); err != nil {
+		return DeletionCloseResult{}, organization.ErrInvalidInput
+	}
+	core := s.operations.source.config.Core
+	bounded, cancel := context.WithTimeout(ctx, core.MaximumDuration)
+	defer cancel()
+	in, closed, err := s.observe(bounded, r)
+	if err != nil || closed != 0 {
+		return DeletionCloseResult{Status: closed}, err
+	}
+	if in == nil {
+		return DeletionCloseResult{Status: organization.CascadeDeletionPending}, nil
+	}
+	if err = s.authorize(bounded, r.TenantID, r.OrganizationID, in.organization.Version); err != nil {
+		return DeletionCloseResult{}, err
+	}
+	invocation := &deletionClosureInvocation{owner: s}
+	service, err := s.operations.compose(&operationInvocation{state: s.operations, op: organization.Delete, deletionClosure: invocation})
+	if err != nil {
+		return DeletionCloseResult{}, err
+	}
+	id, err := identity.NewCommandID()
+	if err != nil {
+		return DeletionCloseResult{}, organization.ErrUnavailable
+	}
+	op := organization.DeletionClose.Descriptor()
+	in.binding = identity.CommandBinding{CommandID: id, TenantID: r.TenantID, ActorID: s.config.ActorID, ActorKind: authorization.SubjectServiceAccount, RecordID: string(r.OrganizationID), OperationID: op.OperationID, SchemaID: op.SchemaID, SchemaVersion: op.SchemaVersion, PolicyID: core.PolicyID, PolicyVersion: core.PolicyVersion, CorrelationID: r.CorrelationID}
+	fields := []identity.FeatureField{number("version", in.organization.Version), text("deletion-cascade", string(in.cascade)), number("deletion-generation", in.generation), number("hold-version", in.hold.Version), number("hold-state", uint64(in.hold.State)), text(deletionClosureField, deletionClosureName(in.status)), text("deletion-acknowledgements", hex.EncodeToString(in.acknowledgement[:]))}
+	native, err := identity.NewFeatureCommand(identity.FeatureCommandSpec{Binding: in.binding, Operation: op, Fields: fields})
+	if err != nil {
+		return DeletionCloseResult{}, organization.ErrInvalidInput
+	}
+	var at time.Time
+	if err = service.participant.repository.pool.Raw().QueryRow(bounded, `SELECT clock_timestamp()`).Scan(&at); err != nil {
+		return DeletionCloseResult{}, storageError(bounded, err)
+	}
+	// A kernel record command of a service account carries no risk counter:
+	// no network, session or user is its subject.
+	invocation.input, invocation.command = in, native
+	plan, err := service.plan(native, kernel.CommandCounterPlan{}, at.UTC())
+	if err != nil {
+		return DeletionCloseResult{}, err
+	}
+	result, err := service.execute(bounded, PreparedCommand{state: &preparedState{owner: service, native: native, plan: plan, binding: in.binding}})
+	if err != nil {
+		return DeletionCloseResult{Receipt: result}, operationError(bounded, err)
+	}
+	return DeletionCloseResult{Status: in.status, Receipt: result}, nil
+}
+
+// observe returns the closure intent, the status of an existing closure, or
+// neither when a required acknowledgement is not yet complete.
+func (s *DeletionClosureService) observe(ctx context.Context, r DeletionCloseRequest) (*deletionClosureInput, organization.LifecycleCascadeStatus, error) {
+	pool := s.operations.source.participant.repository.pool.Raw()
+	var closed int16
+	err := pool.QueryRow(ctx, `SELECT status FROM organization.deletion_closures WHERE tenant_id=$1 AND organization_id=$2 AND cascade_id=$3 AND generation=$4::numeric`,
+		string(r.TenantID), string(r.OrganizationID), string(r.CascadeID), strconv.FormatUint(r.Generation, 10)).Scan(&closed)
+	if err == nil {
+		return nil, organization.LifecycleCascadeStatus(closed), nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, storageError(ctx, err)
+	}
+	var name, slug, version, manifest, holdState, holdVersion string
+	err = pool.QueryRow(ctx, `SELECT o.name,o.slug,o.version::text,p.consumer_manifest_version,
+ CASE WHEN o.deletion_legal_hold IS NULL AND o.deletion_legal_hold_version IS NULL THEN 'unknown'
+  WHEN o.deletion_legal_hold IS TRUE AND o.deletion_legal_hold_version IS NOT NULL THEN 'held'
+  WHEN o.deletion_legal_hold IS FALSE AND o.deletion_legal_hold_version IS NOT NULL THEN 'unheld' ELSE 'invalid' END,
+ coalesce(o.deletion_legal_hold_version::text,'0')
+FROM organization.deletion_cascades d JOIN organization.organizations o USING(tenant_id,organization_id)
+JOIN organization.deletion_plans p ON p.tenant_id=d.tenant_id AND p.organization_id=d.organization_id AND p.cascade_id=d.cascade_id AND p.generation=d.generation AND p.plan_digest=d.plan_digest
+WHERE d.tenant_id=$1 AND d.organization_id=$2 AND d.cascade_id=$3 AND d.generation=$4::numeric AND d.status=5 AND o.state='archived'`,
+		string(r.TenantID), string(r.OrganizationID), string(r.CascadeID), strconv.FormatUint(r.Generation, 10)).Scan(&name, &slug, &version, &manifest, &holdState, &holdVersion)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, organization.ErrConflict
+	}
+	if err != nil {
+		return nil, 0, storageError(ctx, err)
+	}
+	if manifest != s.config.Profile.ConsumerManifestVersion {
+		return nil, 0, organization.ErrConflict
+	}
+	n, err := positive(version)
+	if err != nil {
+		return nil, 0, err
+	}
+	hold, err := organizationHoldRecord(r.TenantID, r.OrganizationID, n, holdState, holdVersion)
+	if err != nil {
+		return nil, 0, err
+	}
+	in := &deletionClosureInput{organization: organization.Organization{ID: r.OrganizationID, TenantID: r.TenantID, Name: name, Slug: slug, Version: n}, cascade: r.CascadeID, generation: r.Generation, hold: hold}
+	digest, complete, err := s.acknowledgements(ctx, poolQuerier{pool}, r)
+	if err != nil {
+		return nil, 0, err
+	}
+	in.acknowledgement = digest
+	switch hold.State {
+	case organization.OrganizationHoldUnheld:
+		if !complete {
+			return nil, 0, nil
+		}
+		in.status = organization.CascadeDeleted
+	case organization.OrganizationHoldHeld, organization.OrganizationHoldUnknown:
+		in.status = organization.CascadeArchivedHeld
+	}
+	return in, 0, nil
+}
+
+// acknowledgementRows is the row cursor both a pool and a Work return.
+type acknowledgementRows interface {
+	Next() bool
+	Scan(...any) error
+	Close()
+	Err() error
+}
+
+// acknowledgementQuerier reads acknowledgements in or outside a Work.
+type acknowledgementQuerier interface {
+	query(context.Context, string, ...any) (acknowledgementRows, error)
+}
+
+type poolQuerier struct {
+	pool interface {
+		Query(context.Context, string, ...any) (pgx.Rows, error)
+	}
+}
+
+func (q poolQuerier) query(ctx context.Context, sql string, args ...any) (acknowledgementRows, error) {
+	return q.pool.Query(ctx, sql, args...)
+}
+
+// acknowledgements digests every consumer's latest acknowledgement in manifest
+// order and reports whether each is applied or not-applicable.
+func (s *DeletionClosureService) acknowledgements(ctx context.Context, q acknowledgementQuerier, r DeletionCloseRequest) ([32]byte, bool, error) {
+	rows, err := q.query(ctx, `SELECT DISTINCT ON (consumer_id) consumer_id,contract_version,status,digest FROM organization.deletion_acknowledgements
+WHERE tenant_id=$1 AND organization_id=$2 AND cascade_id=$3 AND generation=$4::numeric ORDER BY consumer_id,occurred_at DESC,checkpoint DESC,acknowledged_at DESC`,
+		string(r.TenantID), string(r.OrganizationID), string(r.CascadeID), strconv.FormatUint(r.Generation, 10))
+	if err != nil {
+		return [32]byte{}, false, storageError(ctx, err)
+	}
+	defer rows.Close()
+	latest := map[string]struct {
+		version uint64
+		status  string
+		digest  []byte
+	}{}
+	for rows.Next() {
+		var id, status string
+		var version int64
+		var digest []byte
+		if err = rows.Scan(&id, &version, &status, &digest); err != nil {
+			return [32]byte{}, false, storageError(ctx, err)
+		}
+		latest[id] = struct {
+			version uint64
+			status  string
+			digest  []byte
+		}{uint64(version), status, digest}
+	}
+	if err = rows.Err(); err != nil {
+		return [32]byte{}, false, storageError(ctx, err)
+	}
+	h := sha256.New()
+	complete := true
+	consumers := slices.Clone(s.config.Profile.Consumers)
+	slices.SortFunc(consumers, func(a, b organization.DeletionConsumerContract) int {
+		if a.ID < b.ID {
+			return -1
+		}
+		if a.ID > b.ID {
+			return 1
+		}
+		return 0
+	})
+	for _, consumer := range consumers {
+		got, ok := latest[consumer.ID]
+		fmt.Fprintf(h, "%s\x00", consumer.ID)
+		if !ok || got.version != consumer.Version || got.status != string(identity.LifecycleAcknowledgementApplied) && got.status != string(identity.LifecycleAcknowledgementNotApplicable) {
+			complete = false
+			continue
+		}
+		h.Write(got.digest)
+	}
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out, complete, nil
+}
+
+// authorize asks the deployment policy whether its reconciler may close the
+// organization.
+func (s *DeletionClosureService) authorize(ctx context.Context, tenant identity.TenantID, org organization.ID, version uint64) error {
+	core := s.operations.source.config.Core
+	decision, err := s.config.Authorization.Decide(ctx, authorization.DecisionContext{PolicyRevision: authorization.Revision(core.PolicyVersion), Request: authorization.Request{Tenant: authorization.TenantID(tenant), Subject: authorization.Subject{Kind: authorization.SubjectServiceAccount, ID: authorization.SubjectID(s.config.ActorID)}, Action: DeletionCloseAction, Resource: authorization.Resource{Type: "organization", ID: authorization.ResourceID(org), Attributes: authorization.Attributes{"organization.policy-version": authorization.StringValue(strconv.FormatUint(version, 10))}}, Environment: authorization.Environment{Time: core.Clock.Now()}}})
+	if err != nil {
+		return operationError(ctx, err)
+	}
+	if decision.Outcome != authorization.Allow || decision.Revision != authorization.Revision(core.PolicyVersion) {
+		return organization.ErrForbidden
+	}
+	return nil
+}
+
+func (p *Contributor) decodeDeletionClosure(command identity.Command, spec identity.FeatureCommandSpec) (nativeCommand, error) {
+	c := p.deletionClosure
+	if c == nil || c.owner == nil || c.input == nil || c.command != command {
+		return nativeCommand{}, organization.ErrForbidden
+	}
+	in := c.input
+	if in.binding != spec.Binding || spec.Operation != organization.DeletionClose.Descriptor() || in.binding.ActorID != c.owner.config.ActorID || in.binding.ActorKind != authorization.SubjectServiceAccount || in.binding.PolicyID != p.config.PolicyID || in.binding.PolicyVersion != p.config.PolicyVersion || in.hold.OrganizationVersion != in.organization.Version {
+		return nativeCommand{}, organization.ErrForbidden
+	}
+	return nativeCommand{spec: spec, operation: organization.Delete, org: in.organization, closure: in}, nil
+}
+
+// applyDeletionClosure re-reads the observation under the organization row
+// lock and writes the closure. It needs no session: the reconciler's service
+// account was authorized at preparation and the closure fields bind what it saw.
+func (p *Contributor) applyDeletionClosure(ctx context.Context, w kernel.Work, c nativeCommand, command identity.Command) (identity.FeatureReceipt, error) {
+	if err := w.RequireFeatureCommand(ctx, p, command); err != nil {
+		return identity.FeatureReceipt{}, err
+	}
+	in := c.closure
+	b := c.spec.Binding
+	record, row, err := lockOrganizationHold(ctx, w, b.TenantID, c.org.ID)
+	if err != nil {
+		return identity.FeatureReceipt{}, err
+	}
+	if row.lifecycle != organization.LifecycleArchived || row.name != c.org.Name || row.slug != c.org.Slug || record != in.hold {
+		return identity.FeatureReceipt{}, identity.ConflictError{}
+	}
+	var pending, closures int
+	rows, err := w.Query(ctx, `SELECT (SELECT count(*)::int FROM organization.deletion_cascades WHERE tenant_id=$1 AND organization_id=$2 AND cascade_id=$3 AND generation=$4::numeric AND status=5),(SELECT count(*)::int FROM organization.deletion_closures WHERE tenant_id=$1 AND organization_id=$2)`,
+		string(b.TenantID), string(c.org.ID), string(in.cascade), strconv.FormatUint(in.generation, 10))
+	if err = one(rows, err, &pending, &closures); err != nil {
+		return identity.FeatureReceipt{}, err
+	}
+	if pending != 1 || closures != 0 {
+		return identity.FeatureReceipt{}, identity.ConflictError{}
+	}
+	if in.status == organization.CascadeDeleted {
+		digest, complete, err := p.deletionClosure.owner.acknowledgements(ctx, workQuerier{w}, DeletionCloseRequest{TenantID: b.TenantID, OrganizationID: c.org.ID, CascadeID: in.cascade, Generation: in.generation})
+		if err != nil {
+			return identity.FeatureReceipt{}, err
+		}
+		if !complete || digest != in.acknowledgement || record.State != organization.OrganizationHoldUnheld {
+			return identity.FeatureReceipt{}, identity.ConflictError{}
+		}
+	} else if record.State == organization.OrganizationHoldUnheld {
+		return identity.FeatureReceipt{}, identity.ConflictError{}
+	}
+	if _, err = w.Exec(ctx, `INSERT INTO organization.deletion_closures(tenant_id,organization_id,cascade_id,generation,status,organization_version,hold_version,command_id,closed_at) VALUES($1,$2,$3,$4::numeric,$5,$6::numeric,$7::numeric,$8,clock_timestamp())`,
+		string(b.TenantID), string(c.org.ID), string(in.cascade), strconv.FormatUint(in.generation, 10), int16(in.status), strconv.FormatUint(c.org.Version, 10), strconv.FormatUint(record.Version, 10), string(b.CommandID)); err != nil {
+		return identity.FeatureReceipt{}, err
+	}
+	state := "archived"
+	if in.status == organization.CascadeDeleted {
+		state = "deleted"
+	}
+	n, err := w.Exec(ctx, `UPDATE organization.organizations SET version=version+1,state=$4,name=CASE WHEN $4='deleted' THEN $5 ELSE name END WHERE tenant_id=$1 AND organization_id=$2 AND version=$3::numeric AND state='archived' AND version<18446744073709551615`,
+		string(b.TenantID), string(c.org.ID), strconv.FormatUint(c.org.Version, 10), state, deletionRedactedName)
+	if err != nil {
+		return identity.FeatureReceipt{}, err
+	}
+	if n != 1 {
+		return identity.FeatureReceipt{}, identity.ConflictError{}
+	}
+	if in.status == organization.CascadeDeleted {
+		for _, statement := range []string{
+			`UPDATE organization.memberships SET state='removed' WHERE tenant_id=$1 AND organization_id=$2 AND state='active'`,
+			`UPDATE organization.team_memberships SET state='removed' WHERE tenant_id=$1 AND organization_id=$2 AND state='active'`,
+			`UPDATE organization.role_bindings SET state='removed' WHERE tenant_id=$1 AND organization_id=$2 AND state='active'`,
+			`UPDATE organization.team_role_bindings SET state='removed' WHERE tenant_id=$1 AND organization_id=$2 AND state='active'`,
+			`UPDATE organization.custom_roles SET state='deleted',name='` + deletionRedactedName + `' WHERE tenant_id=$1 AND organization_id=$2`,
+			`UPDATE organization.teams SET name='` + deletionRedactedName + `' WHERE tenant_id=$1 AND organization_id=$2`,
+		} {
+			if err = execIfPresent(ctx, w, statement, string(b.TenantID), string(c.org.ID)); err != nil {
+				return identity.FeatureReceipt{}, err
+			}
+		}
+	}
+	return identity.FeatureReceipt{Operation: c.spec.Operation, BeforeVersion: c.org.Version, AfterVersion: c.org.Version + 1}, nil
+}
+
+// checkDeletionClosure repeats the closure's fences before the Work commits.
+func (p *Contributor) checkDeletionClosure(ctx context.Context, w kernel.Work, c nativeCommand) error {
+	b := c.spec.Binding
+	var state, version string
+	var status int16
+	rows, err := w.Query(ctx, `SELECT o.state,o.version::text,c.status FROM organization.organizations o JOIN organization.deletion_closures c USING(tenant_id,organization_id) WHERE o.tenant_id=$1 AND o.organization_id=$2 AND c.command_id=$3`, string(b.TenantID), string(c.org.ID), string(b.CommandID))
+	if err = one(rows, err, &state, &version, &status); err != nil {
+		return err
+	}
+	want := "archived"
+	if c.closure.status == organization.CascadeDeleted {
+		want = "deleted"
+	}
+	if state != want || version != strconv.FormatUint(c.org.Version+1, 10) || organization.LifecycleCascadeStatus(status) != c.closure.status {
+		return identity.ForbiddenError{}
+	}
+	return nil
+}
+
+// workQuerier adapts a Work to acknowledgementQuerier.
+type workQuerier struct{ w kernel.Work }
+
+func (q workQuerier) query(ctx context.Context, sql string, args ...any) (acknowledgementRows, error) {
+	return q.w.Query(ctx, sql, args...)
+}
+
+func (DeletionClosureService) Format(s fmt.State, _ rune) {
+	_, _ = s.Write([]byte("organization.postgres.DeletionClosureService(redacted)"))
+}
+func (DeletionClosureService) MarshalJSON() ([]byte, error) {
+	return nil, organization.ErrSensitiveSerialization
+}
+func (DeletionClosureConfig) Format(s fmt.State, _ rune) {
+	_, _ = s.Write([]byte("organization.postgres.DeletionClosureConfig(redacted)"))
+}
+func (DeletionClosureConfig) MarshalJSON() ([]byte, error) {
+	return nil, organization.ErrSensitiveSerialization
+}
+
+// execIfPresent runs statement only when its optional table is installed: the
+// team and custom-role schemas are independent selections.
+func execIfPresent(ctx context.Context, w kernel.Work, statement string, tenant, org string) error {
+	table := ""
+	for _, name := range []string{"memberships", "team_memberships", "team_role_bindings", "role_bindings", "custom_roles", "teams"} {
+		if strings.Contains(statement, "organization."+name+" ") {
+			table = name
+			break
+		}
+	}
+	var present bool
+	rows, err := w.Query(ctx, `SELECT to_regclass($1) IS NOT NULL`, "organization."+table)
+	if err = one(rows, err, &present); err != nil {
+		return err
+	}
+	if !present {
+		return nil
+	}
+	_, err = w.Exec(ctx, statement, tenant, org)
+	return err
+}
+
+// AcknowledgeOrganization records the organization owner's own consumer:
+// the deletion admission already denied every local membership, team and
+// role authority, at the organization version it moved to. Erasure of that
+// data happens at closure. It acknowledges the admission's lifecycle event,
+// sealed with key, in its own transaction.
+func (s *DeletionClosureService) AcknowledgeOrganization(ctx context.Context, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64, key identity.LifecycleAcknowledgementEvidenceKey) error {
+	if ctx == nil || s == nil || !scope(string(tenant)) || !scope(string(org)) || generation == 0 {
+		return organization.ErrInvalidInput
+	}
+	contract, ok := s.consumers["organization"]
+	if !ok {
+		return organization.ErrForbidden
+	}
+	core := s.operations.source.config.Core
+	bounded, cancel := context.WithTimeout(ctx, core.MaximumDuration)
+	defer cancel()
+	tx, err := s.operations.source.participant.repository.pool.Raw().Begin(bounded)
+	if err != nil {
+		return storageError(bounded, err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(bounded)) }()
+	var version, event string
+	err = tx.QueryRow(bounded, `SELECT o.version::text,encode(b.canonical_sha256,'hex') FROM organization.deletion_cascades d
+JOIN organization.organizations o USING(tenant_id,organization_id)
+JOIN public.identity_outbox_bindings b ON b.tenant_id=d.tenant_id AND b.command_id=decode(translate(d.command_id,'-_','+/')||'==','base64') AND b.event_index=0
+WHERE d.tenant_id=$1 AND d.organization_id=$2 AND d.cascade_id=$3 AND d.generation=$4::numeric AND d.status=5 AND o.state='archived'`,
+		string(tenant), string(org), string(cascade), strconv.FormatUint(generation, 10)).Scan(&version, &event)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return organization.ErrConflict
+	}
+	if err != nil {
+		return storageError(bounded, err)
+	}
+	n, err := positive(version)
+	if err != nil {
+		return err
+	}
+	ack, err := identity.SealLifecycleAcknowledgementV1(identity.LifecycleAcknowledgementSpecV1{CascadeID: identity.CascadeID(cascade), Generation: generation, ConsumerID: "organization", ContractVersion: uint32(contract), EventProfile: identity.LifecycleEventKernelLifecycleSHA256V1, EventID: event, EventSchemaMajor: 1, CheckpointVersion: n, MutationVersion: n, Status: identity.LifecycleAcknowledgementApplied, OccurredAtMicroseconds: core.Clock.Now().UnixMicro()}, key)
+	if err != nil {
+		return organization.ErrInvalidInput
+	}
+	if err = s.Acknowledge(bounded, tx, tenant, org, ack); err != nil {
+		return err
+	}
+	if err = tx.Commit(bounded); err != nil {
+		return storageError(bounded, err)
+	}
+	return nil
+}
+
+// deletionClosureField is the closure command's outcome field. The kernel
+// copies it onto the success audit as organization.deletion_closure.
+const deletionClosureField = "deletion-closure"
+
+func deletionClosureName(status organization.LifecycleCascadeStatus) string {
+	if status == organization.CascadeDeleted {
+		return "deleted"
+	}
+	return "archived-held"
+}

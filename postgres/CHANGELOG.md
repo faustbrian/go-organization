@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Add terminal deletion closure. `DeletionClosureMigrationSource` adds the
+  append-only `organization.deletion_acknowledgements` and
+  `organization.deletion_closures` tables and a guard that makes the
+  `deleted` state reachable only from an unheld, closed cascade and final
+  once reached. `DeletionClosureService.Acknowledge` records a consumer's
+  sealed lifecycle acknowledgement for the pending cascade, and
+  `AcknowledgeOrganization` records the organization's own. `Close` runs
+  as the configured reconciler service account with
+  organization.deletion.close: it re-reads the hold under the row lock,
+  closes a held or unknown hold as archived-held, and closes as deleted
+  only when every manifest consumer acknowledged applied or not-applicable
+  at its exact contract version. Deletion keeps the slug for the tombstone,
+  replaces the name with `deleted`, removes memberships, team memberships
+  and role bindings, and marks custom roles deleted. The success audit
+  carries the outcome as `organization.deletion_closure`.
+
 - `ContributorConfig.MFAPassword` now combines with `ActiveOrganization`
   and `ActiveTeam`. Organization selection uses the session MFA selection
   effect, which fences the session's TOTP factor generation in Work, and

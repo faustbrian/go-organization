@@ -43,6 +43,9 @@ func (p *Contributor) ApplyFeature(ctx context.Context, w kernel.Work, command i
 	if e != nil {
 		return identity.FeatureReceipt{}, e
 	}
+	if c.closure != nil {
+		return p.applyDeletionClosure(ctx, w, c, command)
+	}
 	if c.operation == organization.ActiveSet {
 		return p.applyActiveOrganization(ctx, w, c, command)
 	}

@@ -313,13 +313,20 @@ func (s *Service) plan(c identity.Command, counters kernel.CommandCounterPlan, n
 		return s.activeTeamSelectionPlan(c, counters, now, n)
 	}
 	event, action := events(n.operation)
+	actorKind := audit.ActorHuman
+	if n.closure != nil {
+		// Closure is the reconciler service account's terminal transition: one
+		// event for both outcomes; the kernel copies the declared outcome field
+		// onto the success audit.
+		event, action, actorKind = organization.DeletionClosedEvent, string(organization.DeletionClose), audit.ActorService
+	}
 	after := commandOrganizationSuccessor(n)
 	builder, e := audit.NewBuilder(audit.BuilderConfig{})
 	if e != nil {
 		return kernel.CommandPlan{}, organization.ErrUnavailable
 	}
 	b := spec.Binding
-	seed, e := builder.Build(audit.RecordInput{OccurredAt: now, Action: action, Outcome: audit.OutcomeSucceeded, Actor: audit.ActorInput{Kind: audit.ActorHuman, ID: string(b.ActorID)}, Subject: audit.SubjectInput{Type: "organization", ID: b.RecordID}, Context: audit.ContextInput{TenantID: string(b.TenantID), CorrelationID: b.CorrelationID}, Policy: audit.PolicyMetadata{PolicyID: b.PolicyID, Version: strconv.FormatUint(b.PolicyVersion, 10)}, Changes: audit.ChangeSetInput{Redacted: true}, Attributes: map[string]string{"command.id": string(b.CommandID), "aggregate.type": "organization", "aggregate.id": b.RecordID, "aggregate.before_version": strconv.FormatUint(n.org.Version, 10), "aggregate.after_version": strconv.FormatUint(after, 10), "retention.class": "protected"}})
+	seed, e := builder.Build(audit.RecordInput{OccurredAt: now, Action: action, Outcome: audit.OutcomeSucceeded, Actor: audit.ActorInput{Kind: actorKind, ID: string(b.ActorID)}, Subject: audit.SubjectInput{Type: "organization", ID: b.RecordID}, Context: audit.ContextInput{TenantID: string(b.TenantID), CorrelationID: b.CorrelationID}, Policy: audit.PolicyMetadata{PolicyID: b.PolicyID, Version: strconv.FormatUint(b.PolicyVersion, 10)}, Changes: audit.ChangeSetInput{Redacted: true}, Attributes: map[string]string{"command.id": string(b.CommandID), "aggregate.type": "organization", "aggregate.id": b.RecordID, "aggregate.before_version": strconv.FormatUint(n.org.Version, 10), "aggregate.after_version": strconv.FormatUint(after, 10), "retention.class": "protected"}})
 	if e != nil {
 		return kernel.CommandPlan{}, organization.ErrInvalidInput
 	}
@@ -331,6 +338,12 @@ func (s *Service) plan(c identity.Command, counters kernel.CommandCounterPlan, n
 	if s.participant.ssoEvidence != nil {
 		copy := s.participant.ssoEvidence.plan
 		plan.Capability = &copy
+	}
+	if n.closure != nil {
+		// A service account's record command selects no risk counter, so the
+		// risk owner takes no part in it.
+		plan.CommandCounters = nil
+		plan.Contributors = slices.DeleteFunc(plan.Contributors, func(d kernel.ContributorDescriptor) bool { return d == s.config.Risk.Descriptor() })
 	}
 	return s.config.Coordinator.PrepareCommandPlan(b, c, plan)
 }
@@ -356,7 +369,7 @@ func (s *Service) execute(ctx context.Context, p PreparedCommand) (organization.
 		return organization.StoreResult{}, organization.ErrInvalidInput
 	}
 	u := &unitOfWork{service: s, prepared: p.state}
-	if organizationHoldBinding(p.state.binding) || organization.Operation(p.state.binding.OperationID) == organization.Delete {
+	if organizationHoldBinding(p.state.binding) || organization.Operation(p.state.binding.OperationID) == organization.Delete || p.state.binding.OperationID == string(organization.DeletionClose) {
 		return u.Execute(ctx, p.state.core)
 	}
 	if organization.Operation(p.state.binding.OperationID) == directoryOrganizationImport {

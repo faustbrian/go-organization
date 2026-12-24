@@ -217,6 +217,7 @@ type operationInvocation struct {
 	deletionPlan            *deletionPlanInvocation
 	organizationHold        *organizationHoldInvocation
 	deletionAdmission       *deletionAdmissionInvocation
+	deletionClosure         *deletionClosureInvocation
 }
 
 func (p *operationInvocation) feature() kernel.FeatureRegistration {
@@ -249,6 +250,7 @@ func (s *operationServiceState) compose(p *operationInvocation) (*Service, error
 		actor.teamSelectionCSRF = p.teamSelectionCSRF
 		actor.organizationHold = p.organizationHold
 		actor.deletionAdmission = p.deletionAdmission
+		actor.deletionClosure = p.deletionClosure
 		if p.deletionPlan != nil {
 			actor.deletionPlanCustody = true
 			actor.operationInput = p.deletionPlan.prepare
