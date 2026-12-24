@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -378,6 +379,26 @@ func TestDeletionPlanServiceFailsClosedWithoutTheIndex(t *testing.T) {
 	if err := newDeletionPlanServiceError(t, bare); !errors.Is(err, organization.ErrUnavailable) {
 		t.Fatal("the deletion plan service started without its index", err)
 	}
+	// The no-IO checks pass without the index and refuse a bad profile.
+	primary, err := passwordpg.NewActionPrimarySource(bare.proofOwner, passwordpg.ActionPrimaryConfig{Action: string(organization.Delete), Audience: transferAudience, MaximumAge: 15 * time.Minute, Transport: session.CredentialBearer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	operations := slugNativeOperationService(t, bare.service)
+	if err := organizationpg.ValidateDeletionPlanConfig(operations, organizationpg.DeletionPlanConfig{Profile: nativeDeletionProfile(), Primary: primary}); err != nil {
+		t.Fatal("the no-IO deletion checks refused a valid profile", err)
+	}
+	for _, bad := range []func(*organization.DeletionPreparationConfig){
+		func(p *organization.DeletionPreparationConfig) { p.ProofAudience = "other-audience" },
+		func(p *organization.DeletionPreparationConfig) { p.Consumers = p.Consumers[1:] },
+		func(p *organization.DeletionPreparationConfig) { p.Version = 2 },
+	} {
+		profile := nativeDeletionProfile()
+		bad(&profile)
+		if err := organizationpg.ValidateDeletionPlanConfig(operations, organizationpg.DeletionPlanConfig{Profile: profile, Primary: primary}); !errors.Is(err, organization.ErrInvalidInput) {
+			t.Fatal("the no-IO deletion checks accepted a bad profile", err)
+		}
+	}
 }
 
 func TestDeletionPlanServiceFailsClosedWithADisabledIndexGuard(t *testing.T) {
@@ -444,5 +465,20 @@ func TestDeletionAdmissionCitesOneOfTwoPlansForTheSameVersion(t *testing.T) {
 	var admitted string
 	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT cascade_id FROM organization.deletion_cascades WHERE tenant_id=$1`, d.tenant).Scan(&admitted); err != nil || admitted != string(cascade) {
 		t.Fatal("the cascade row does not carry the cited plan's cascade", admitted, err)
+	}
+}
+
+func TestDeletionPlanAndAdmissionMayShareOneRequestKey(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d := archivedDeletionCase(t, f, true, organization.OrganizationHoldInitializeUnheld)
+	// The plan was retained under d.retain.IdempotencyKey; admission reuses it.
+	r := organizationpg.DeletionAdmissionRequest{Authentication: f.auth(d.tenant, "owner"), IdempotencyKey: d.retain.IdempotencyKey, OrganizationID: d.retain.Key.OrganizationID, OrganizationVersion: d.retain.OrganizationVersion, PlanDigest: d.digest, Proof: issueLifecycleProof(t, f.ctx, f.proofOwner, f.auth(d.tenant, "owner"), identity.UserID(transferUser("owner")), 1, organization.Delete), Reason: "maintenance", CorrelationID: "deletion-admit"}
+	service := nativeDeletionPlanService(t, f)
+	result, err := service.Admit(f.ctx, r, "127.0.0.1")
+	if err != nil || result.Cascade == nil || result.Cascade.CascadeID != d.retain.Key.CascadeID {
+		t.Fatal("admission under the plan's request key collided with the plan", err)
+	}
+	if again, err := service.Admit(f.ctx, r, "127.0.0.1"); err != nil || !reflect.DeepEqual(again, result) {
+		t.Fatal("the shared-key admission replay changed", err)
 	}
 }

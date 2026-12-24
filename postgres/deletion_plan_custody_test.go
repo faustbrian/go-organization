@@ -142,7 +142,7 @@ func deletionCustodyFixture(t *testing.T) (*envelope.Service, kernel.RequestKeyP
 		t.Fatal(err)
 	}
 	id := base64.RawURLEncoding.EncodeToString([]byte("original-command"))
-	op := organization.Delete.Descriptor()
+	op := organization.RetainDeletionPlan.Descriptor()
 	binding := identity.CommandBinding{CommandID: identity.CommandID(id), TenantID: "tenant", UserID: "owner", ActorID: "owner", ActorKind: authorization.SubjectUser, RecordID: "organization", OperationID: op.OperationID, SchemaID: op.SchemaID, SchemaVersion: op.SchemaVersion, PolicyID: "policy", PolicyVersion: 1, CorrelationID: "original"}
 	profile := organization.DeletionPreparationConfig{Version: 1, ProofAudience: "organization-action", ConsumerManifestVersion: "manifest-v1"}
 	for _, consumer := range organization.OrganizationDeletionConsumers() {

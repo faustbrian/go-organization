@@ -204,7 +204,10 @@ func (p *Contributor) FeatureOperations() []identity.FeatureOperation {
 		return []identity.FeatureOperation{organization.ApplyDomainProof.Descriptor()}
 	}
 	ops := []identity.FeatureOperation{organization.Create.Descriptor(), organization.Update.Descriptor(), organization.AddMember.Descriptor(), organization.UpdateMember.Descriptor(), organization.RemoveMember.Descriptor(), organization.LeaveMember.Descriptor()}
-	if p != nil && (p.deletionPlanCustody || p.deletionAdmission != nil) {
+	if p != nil && p.deletionPlanCustody {
+		ops = append(ops, organization.RetainDeletionPlan.Descriptor())
+	}
+	if p != nil && p.deletionAdmission != nil {
 		ops = append(ops, organization.Delete.Descriptor())
 	}
 	if p != nil && p.organizationHold != nil {
@@ -413,6 +416,9 @@ func (p *Contributor) decode(command identity.Command) (nativeCommand, error) {
 		if p.deletionAdmission != nil {
 			return p.decodeDeletionAdmission(command, s)
 		}
+		return bad()
+	}
+	if op == organization.RetainDeletionPlan {
 		return bad()
 	}
 	if s.Binding.ActorKind != authorization.SubjectUser || s.Binding.PolicyID != p.config.PolicyID || s.Binding.PolicyVersion != p.config.PolicyVersion {

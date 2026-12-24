@@ -76,15 +76,12 @@ func (unavailableDeletionAdmission) ReadDeletionPlan(context.Context, organizati
 // unless organization.deletion_plans exists with both of its guards and its
 // valid unique lookup index.
 func NewDeletionPlanService(ctx context.Context, source *OperationService, c DeletionPlanConfig) (*DeletionPlanService, error) {
-	if ctx == nil || source == nil || source.state == nil || c.Primary == nil || !c.Primary.Matches(string(organization.Delete), c.Profile.ProofAudience) {
+	if ctx == nil {
 		return nil, organization.ErrInvalidInput
 	}
-	state := source.state()
-	if state == nil || state.source == nil || state.source.participant == nil || state.source.participant.config.Lifecycle.Version != 1 {
-		return nil, organization.ErrInvalidInput
-	}
-	if _, err := organization.NewDeletionPreparer(state.source.core, unavailableDeletionAdmission{}, c.Profile); err != nil {
-		return nil, organization.ErrInvalidInput
+	state, err := deletionPlanConfigured(source, c)
+	if err != nil {
+		return nil, err
 	}
 	repository := state.source.participant.repository
 	bounded, cancel := context.WithTimeout(ctx, repository.maximum)
@@ -98,6 +95,29 @@ func NewDeletionPlanService(ctx context.Context, source *OperationService, c Del
 	}
 	c.Profile.Consumers = slices.Clone(c.Profile.Consumers)
 	return &DeletionPlanService{operations: state, config: c}, nil
+}
+
+// ValidateDeletionPlanConfig runs every NewDeletionPlanService check that needs
+// no IO: the delete-action primary for the profile's audience, the lifecycle
+// profile and the consumer manifest. A composition root calls it at startup,
+// so misconfiguration fails there rather than on each request.
+func ValidateDeletionPlanConfig(source *OperationService, c DeletionPlanConfig) error {
+	_, err := deletionPlanConfigured(source, c)
+	return err
+}
+
+func deletionPlanConfigured(source *OperationService, c DeletionPlanConfig) (*operationServiceState, error) {
+	if source == nil || source.state == nil || c.Primary == nil || !c.Primary.Matches(string(organization.Delete), c.Profile.ProofAudience) {
+		return nil, organization.ErrInvalidInput
+	}
+	state := source.state()
+	if state == nil || state.source == nil || state.source.participant == nil || state.source.participant.config.Lifecycle.Version != 1 {
+		return nil, organization.ErrInvalidInput
+	}
+	if _, err := organization.NewDeletionPreparer(state.source.core, unavailableDeletionAdmission{}, c.Profile); err != nil {
+		return nil, organization.ErrInvalidInput
+	}
+	return state, nil
 }
 
 // The index table, both guard triggers and the valid unique lookup index from
@@ -156,13 +176,15 @@ func (s *DeletionPlanService) original(ctx context.Context, r DeletionPlanReques
 		return DeletionPlanCustody{}, false, err
 	}
 	p := &deletionPlanInvocation{owner: s, request: r, intent: intent}
-	p.service, err = s.operations.compose(&operationInvocation{state: s.operations, op: organization.Delete, deletionPlan: p})
+	p.service, err = s.operations.compose(&operationInvocation{state: s.operations, op: organization.RetainDeletionPlan, deletionPlan: p})
 	if err != nil {
 		return DeletionPlanCustody{}, false, err
 	}
-	feature := kernel.FeatureRegistration{Contributor: p.service.participant.Descriptor(), Operation: organization.Delete.Descriptor()}
-	scope := kernel.RequestKeyScope{TenantID: r.Key.TenantID, ActorID: identity.ActorID(actor), ActorKind: authorization.SubjectUser, Method: "POST", RouteID: string(organization.Delete)}
-	caller := authorization.DecisionContext{PolicyRevision: authorization.Revision(s.operations.config.RequestKeys.Policy.PolicyVersion), CorrelationID: r.CorrelationID, Request: authorization.Request{Tenant: authorization.TenantID(r.Key.TenantID), Subject: authorization.Subject{Kind: authorization.SubjectUser, ID: authorization.SubjectID(actor)}, Action: authorization.Action(organization.Delete), Resource: authorization.Resource{Type: "identity.request-admission", ID: authorization.ResourceID(organization.Delete)}}}
+	feature := kernel.FeatureRegistration{Contributor: p.service.participant.Descriptor(), Operation: organization.RetainDeletionPlan.Descriptor()}
+	// The plan has its own operation and route scope, so one request key may
+	// serve a plan and its admission without colliding.
+	scope := kernel.RequestKeyScope{TenantID: r.Key.TenantID, ActorID: identity.ActorID(actor), ActorKind: authorization.SubjectUser, Method: "POST", RouteID: string(organization.RetainDeletionPlan)}
+	caller := authorization.DecisionContext{PolicyRevision: authorization.Revision(s.operations.config.RequestKeys.Policy.PolicyVersion), CorrelationID: r.CorrelationID, Request: authorization.Request{Tenant: authorization.TenantID(r.Key.TenantID), Subject: authorization.Subject{Kind: authorization.SubjectUser, ID: authorization.SubjectID(actor)}, Action: authorization.Action(organization.RetainDeletionPlan), Resource: authorization.Resource{Type: "identity.request-admission", ID: authorization.ResourceID(organization.RetainDeletionPlan)}}}
 	var binding kernel.RequestKeyPreparationBinding
 	var wire []byte
 	found := true
@@ -341,14 +363,19 @@ func (p *deletionPlanInvocation) prepare(ctx context.Context, b kernel.RequestKe
 	if err != nil {
 		return nil, err
 	}
-	op := organization.Delete.Descriptor()
+	op := organization.RetainDeletionPlan.Descriptor()
 	core := p.service.config.Core
 	binding := identity.CommandBinding{CommandID: b.Admission.CommandID, TenantID: p.request.Key.TenantID, UserID: actor, ActorID: identity.ActorID(actor), ActorKind: authorization.SubjectUser, RecordID: string(p.request.Key.OrganizationID), OperationID: op.OperationID, SchemaID: op.SchemaID, SchemaVersion: op.SchemaVersion, PolicyID: core.PolicyID, PolicyVersion: core.PolicyVersion, CorrelationID: p.request.CorrelationID}
-	primary, err := p.owner.config.Primary.Prepare(ctx, passwordpg.ActionPrimaryRequest{TenantID: binding.TenantID, CommandID: binding.CommandID, RecordID: binding.RecordID, Session: p.request.Authentication.Bearer, Proof: p.request.Proof, Caller: transferCaller(binding, core.Clock.Now())})
+	// The proof is an identity.organization.delete action proof: check it
+	// against the delete operation, while the plan keeps its own binding.
+	deletion := organization.Delete.Descriptor()
+	check := binding
+	check.OperationID, check.SchemaID, check.SchemaVersion = deletion.OperationID, deletion.SchemaID, deletion.SchemaVersion
+	primary, err := p.owner.config.Primary.Prepare(ctx, passwordpg.ActionPrimaryRequest{TenantID: check.TenantID, CommandID: check.CommandID, RecordID: check.RecordID, Session: p.request.Authentication.Bearer, Proof: p.request.Proof, Caller: transferCaller(check, core.Clock.Now())})
 	if err != nil {
 		return nil, operationError(ctx, err)
 	}
-	if _, err = primary.Command(binding, nil); err != nil {
+	if _, err = primary.Command(check, nil); err != nil {
 		return nil, operationError(ctx, err)
 	}
 	var archivedAt time.Time

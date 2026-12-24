@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Breaking: deletion plans are retained under their own operation,
+  `RetainDeletionPlan` (identity.organization.deletion-plan), and request-key
+  route, so one request key may serve a plan and its admission. Deployments
+  must grant identity.organization.deletion-plan on identity.request-admission
+  for plan retention; the delete-action proof is still checked against
+  identity.organization.delete. Plans retained under the earlier binding no
+  longer open. `ValidateDeletionPlanConfig` runs every
+  `NewDeletionPlanService` check that needs no database, for startup.
+
 - Breaking: deletion admission cites its plan by organization, version and
   digest, as v1's delete request does. `DeletionAdmissionRequest` drops
   `Plan` (the original Retain request) for `OrganizationID` and

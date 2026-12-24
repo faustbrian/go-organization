@@ -117,7 +117,7 @@ func TestDeletionPlanNativeOriginalCustodyAndReadOnlyDenial(t *testing.T) {
 		t.Fatal(err)
 	}
 	var originalCiphertext []byte
-	if err = f.pool.Raw().QueryRow(f.ctx, `SELECT request_preparation_ciphertext FROM identity.request_key_mappings WHERE command_id=$1 AND route_id='identity.organization.delete'`, raw).Scan(&originalCiphertext); err != nil {
+	if err = f.pool.Raw().QueryRow(f.ctx, `SELECT request_preparation_ciphertext FROM identity.request_key_mappings WHERE command_id=$1 AND route_id='identity.organization.deletion-plan'`, raw).Scan(&originalCiphertext); err != nil {
 		t.Fatal("original plan was not durably retained by existing owner", err)
 	}
 	defer clear(originalCiphertext)
@@ -165,7 +165,7 @@ func TestDeletionPlanNativeOriginalCustodyAndReadOnlyDenial(t *testing.T) {
 	var mappingCount, journals, effects int
 	var unused bool
 	var currentCiphertext []byte
-	if err = f.pool.Raw().QueryRow(f.ctx, `SELECT (SELECT count(*) FROM identity.request_key_mappings WHERE route_id='identity.organization.delete'),(SELECT count(*) FROM identity.commands WHERE purpose='identity.organization.delete'),(SELECT count(*) FROM organization.command_effects WHERE operation='identity.organization.delete'),(SELECT consumed_command_id IS NULL FROM identity_password.reauthentication_records WHERE proof_id=$1),(SELECT request_preparation_ciphertext FROM identity.request_key_mappings WHERE command_id=$2)`, string(r.Proof.Proof.ID), raw).Scan(&mappingCount, &journals, &effects, &unused, &currentCiphertext); err != nil {
+	if err = f.pool.Raw().QueryRow(f.ctx, `SELECT (SELECT count(*) FROM identity.request_key_mappings WHERE route_id='identity.organization.deletion-plan'),(SELECT count(*) FROM identity.commands WHERE purpose='identity.organization.delete'),(SELECT count(*) FROM organization.command_effects WHERE operation='identity.organization.delete'),(SELECT consumed_command_id IS NULL FROM identity_password.reauthentication_records WHERE proof_id=$1),(SELECT request_preparation_ciphertext FROM identity.request_key_mappings WHERE command_id=$2)`, string(r.Proof.Proof.ID), raw).Scan(&mappingCount, &journals, &effects, &unused, &currentCiphertext); err != nil {
 		t.Fatal(err)
 	}
 	defer clear(currentCiphertext)

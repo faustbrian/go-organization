@@ -29,8 +29,8 @@ type deletionPlanProjection struct {
 }
 
 func deletionPlanContext(configuration string, b kernel.RequestKeyPreparationBinding) (envelope.Context, error) {
-	expected := kernel.FeatureRegistration{Contributor: kernel.ContributorDescriptor{Owner: "organization/postgres", ContractID: "organization.membership", Version: 1}, Operation: organization.Delete.Descriptor()}
-	if !scope(configuration) || !scope(b.Namespace) || b.Feature != expected || b.Scope.Method != "POST" || b.Scope.RouteID != string(organization.Delete) || b.Scope.ActorKind != authorization.SubjectUser || !scope(string(b.Scope.TenantID)) || !scope(string(b.Scope.ActorID)) || b.Admission.CommandID == "" || b.Admission.FingerprintKeyVersion == 0 || b.PolicyVersion == 0 || b.IntentDigest == ([32]byte{}) {
+	expected := kernel.FeatureRegistration{Contributor: kernel.ContributorDescriptor{Owner: "organization/postgres", ContractID: "organization.membership", Version: 1}, Operation: organization.RetainDeletionPlan.Descriptor()}
+	if !scope(configuration) || !scope(b.Namespace) || b.Feature != expected || b.Scope.Method != "POST" || b.Scope.RouteID != string(organization.RetainDeletionPlan) || b.Scope.ActorKind != authorization.SubjectUser || !scope(string(b.Scope.TenantID)) || !scope(string(b.Scope.ActorID)) || b.Admission.CommandID == "" || b.Admission.FingerprintKeyVersion == 0 || b.PolicyVersion == 0 || b.IntentDigest == ([32]byte{}) {
 		return envelope.Context{}, organization.ErrInvalidInput
 	}
 	wire, err := json.Marshal(struct {
@@ -50,7 +50,7 @@ func deletionPlanContext(configuration string, b kernel.RequestKeyPreparationBin
 }
 
 func validateDeletionPlanRecord(b kernel.RequestKeyPreparationBinding, r deletionPlanRecord, key organization.DeletionPlanKey, version uint64, profile organization.DeletionPreparationConfig) (deletionPlanProjection, error) {
-	if r.Binding.ValidateFor(organization.Delete.Descriptor()) != nil || r.Binding.CommandID != b.Admission.CommandID || r.Binding.TenantID != b.Scope.TenantID || r.Binding.ActorID != b.Scope.ActorID || r.Binding.ActorKind != b.Scope.ActorKind || r.Binding.UserID != identity.UserID(b.Scope.ActorID) || r.Binding.PolicyVersion != b.PolicyVersion || r.Binding.RecordID != string(r.Plan.Key.OrganizationID) || r.Binding.TenantID != r.Plan.Key.TenantID {
+	if r.Binding.ValidateFor(organization.RetainDeletionPlan.Descriptor()) != nil || r.Binding.CommandID != b.Admission.CommandID || r.Binding.TenantID != b.Scope.TenantID || r.Binding.ActorID != b.Scope.ActorID || r.Binding.ActorKind != b.Scope.ActorKind || r.Binding.UserID != identity.UserID(b.Scope.ActorID) || r.Binding.PolicyVersion != b.PolicyVersion || r.Binding.RecordID != string(r.Plan.Key.OrganizationID) || r.Binding.TenantID != r.Plan.Key.TenantID {
 		return deletionPlanProjection{}, organization.ErrUnavailable
 	}
 	plan, err := organization.NewDeletionPlan(r.Plan)
