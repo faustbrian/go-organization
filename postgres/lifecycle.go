@@ -77,14 +77,22 @@ func (s *Service) PrepareRestore(ctx context.Context, r organization.LifecycleRe
 	return s.prepareLifecycle(ctx, r, network, organization.Restore)
 }
 
-func (p *Contributor) lifecyclePrimary(op organization.Operation) *passwordpg.ActionPrimarySource {
+// lifecyclePrimary is the operation's password profile, or with totp its
+// TOTP-enrolled owner's profile when selected.
+func (p *Contributor) lifecyclePrimary(op organization.Operation, totp bool) *passwordpg.ActionPrimarySource {
 	if p == nil || p.config.Lifecycle.Version != 1 {
 		return nil
 	}
 	if op == organization.Archive {
+		if totp {
+			return p.config.ArchiveTOTPPrimary
+		}
 		return p.config.ArchivePrimary
 	}
 	if op == organization.Restore {
+		if totp {
+			return p.config.RestoreTOTPPrimary
+		}
 		return p.config.RestorePrimary
 	}
 	return nil
@@ -94,8 +102,7 @@ func (s *Service) prepareLifecycle(ctx context.Context, r organization.Lifecycle
 	if s == nil || ctx == nil {
 		return PreparedCommand{}, organization.ErrInvalidInput
 	}
-	primary := s.participant.lifecyclePrimary(op)
-	if primary == nil {
+	if s.participant.lifecyclePrimary(op, false) == nil {
 		return PreparedCommand{}, organization.ErrForbidden
 	}
 	bounded, cancel := context.WithTimeout(ctx, s.config.Core.MaximumDuration)
@@ -114,18 +121,22 @@ func (s *Service) prepareLifecycle(ctx context.Context, r organization.Lifecycle
 	if e != nil || x.Lifecycle != s.participant.config.Lifecycle {
 		return PreparedCommand{}, organization.ErrInvalidInput
 	}
+	// The actor's factor state selects the profile: a TOTP-enrolled owner
+	// proves freshness with an action-bound TOTP step-up, others with a
+	// password proof. Each profile admits only its own session kind.
+	version, enrolled, e := mfapg.ReadPasswordSigninFactors(bounded, s.participant.repository.pool, x.Binding.TenantID, x.Binding.UserID, s.config.Core.MaximumDuration)
+	if e != nil {
+		return PreparedCommand{}, storageError(bounded, e)
+	}
+	primary := s.participant.lifecyclePrimary(op, enrolled)
+	if primary == nil || version == 0 {
+		return PreparedCommand{}, organization.ErrForbidden
+	}
 	// Self-only primary actions derive their subject from the genuine session;
 	// TargetSubjectID belongs exclusively to the separate ownership-transfer API.
 	admission, e := primary.Prepare(bounded, passwordpg.ActionPrimaryRequest{TenantID: x.Binding.TenantID, CommandID: x.Binding.CommandID, RecordID: x.Binding.RecordID, Session: x.Bearer, Proof: x.LifecycleProof, Caller: transferCaller(x.Binding, s.config.Core.Clock.Now())})
 	if e != nil {
 		return PreparedCommand{}, storageError(bounded, e)
-	}
-	version, enrolled, e := mfapg.ReadPasswordSigninFactors(bounded, s.participant.repository.pool, x.Binding.TenantID, x.Binding.UserID, s.config.Core.MaximumDuration)
-	if e != nil {
-		return PreparedCommand{}, storageError(bounded, e)
-	}
-	if enrolled || version == 0 {
-		return PreparedCommand{}, organization.ErrForbidden
 	}
 	fields := append(membershipFields(x), text("lifecycle-state", string(x.LifecycleState)), text("lifecycle-reason", x.LifecycleReason), number("lifecycle-policy-version", x.Lifecycle.Version), identity.FeatureField{Name: "action-primary.actor-factor-version", Value: identity.FeatureValue{Kind: identity.FeatureUint64, Uint64: version}}, identity.FeatureField{Name: "action-primary.target-factor-version", Value: identity.FeatureValue{Kind: identity.FeatureUint64, Uint64: version}})
 	native, e := admission.Command(x.Binding, fields)
@@ -136,7 +147,7 @@ func (s *Service) prepareLifecycle(ctx context.Context, r organization.Lifecycle
 }
 
 func (p *Contributor) restoreLifecycle(ctx context.Context, c nativeCommand, command identity.Command) (passwordpg.ActionPrimaryAdmission, error) {
-	primary := p.lifecyclePrimary(c.operation)
+	primary := p.lifecyclePrimary(c.operation, c.original.MFAAuthentication() != (session.MFAAuthentication{}))
 	if primary == nil {
 		return passwordpg.ActionPrimaryAdmission{}, identity.ForbiddenError{}
 	}
@@ -175,7 +186,7 @@ func (p *Contributor) decodeLifecycle(c *nativeCommand, t func(string) string, n
 	if c.operation == organization.Restore {
 		expected = organization.LifecycleArchived
 	}
-	if p.lifecyclePrimary(c.operation) == nil || n("lifecycle-policy-version") != p.config.Lifecycle.Version || t("lifecycle-state") != string(expected) || !validLifecycleCode(t("lifecycle-reason")) || c.org.Version == 0 || c.org.Version == ^uint64(0) || c.actor.Role != organization.RoleOwner || c.actor.Version == 0 || c.actor.AuthorizationVersion == 0 || c.target.Version != 0 || c.target.AuthorizationVersion != 0 || c.target.Role != "" || c.user.Version != 0 || c.user.Status != "" || c.role != "" || string(c.spec.Binding.ActorID) != string(c.spec.Binding.UserID) || c.actorFactorVersion == 0 || c.actorFactorVersion != c.targetFactorVersion {
+	if p.lifecyclePrimary(c.operation, false) == nil || n("lifecycle-policy-version") != p.config.Lifecycle.Version || t("lifecycle-state") != string(expected) || !validLifecycleCode(t("lifecycle-reason")) || c.org.Version == 0 || c.org.Version == ^uint64(0) || c.actor.Role != organization.RoleOwner || c.actor.Version == 0 || c.actor.AuthorizationVersion == 0 || c.target.Version != 0 || c.target.AuthorizationVersion != 0 || c.target.Role != "" || c.user.Version != 0 || c.user.Status != "" || c.role != "" || string(c.spec.Binding.ActorID) != string(c.spec.Binding.UserID) || c.actorFactorVersion == 0 || c.actorFactorVersion != c.targetFactorVersion {
 		return organization.ErrInvalidInput
 	}
 	c.org.Active = expected == organization.LifecycleActive

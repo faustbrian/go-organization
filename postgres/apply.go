@@ -523,6 +523,17 @@ func (p *Contributor) RecoverParticipant(ctx context.Context, w kernel.RecoveryW
 		if err != nil {
 			return kernel.RecoveryUnknown, err
 		}
+		if p.config.OwnerTransferTOTPPrimary != nil {
+			// The command used exactly one profile; a marker in either one
+			// means its proof was consumed.
+			totpStatus, err := p.config.OwnerTransferTOTPPrimary.Recover(ctx, w, p)
+			if err != nil {
+				return kernel.RecoveryUnknown, err
+			}
+			if totpStatus != kernel.RecoveryNotCommitted {
+				proofStatus = totpStatus
+			}
+		}
 		if proofStatus != status {
 			return kernel.RecoveryUnknown, nil
 		}

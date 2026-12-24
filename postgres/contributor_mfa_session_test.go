@@ -173,3 +173,28 @@ func TestMFAPasswordRefusesSingleFactorProfiles(t *testing.T) {
 		}
 	}
 }
+
+func TestMFAPasswordAdmitsTOTPOwnerProfiles(t *testing.T) {
+	password, totp := &passwordpg.ActionPrimarySource{}, &passwordpg.ActionPrimarySource{}
+	if mfaPasswordProfileConflict(ContributorConfig{MFAPassword: true, OwnerTransferPrimary: password, OwnerTransferTOTPPrimary: totp}) || mfaPasswordProfileConflict(ContributorConfig{MFAPassword: true, Lifecycle: organization.LifecycleConfig{Version: 1}, ArchiveTOTPPrimary: totp, RestoreTOTPPrimary: totp}) {
+		t.Fatal("an owner profile with its TOTP profile was refused")
+	}
+	if !mfaPasswordProfileConflict(ContributorConfig{MFAPassword: true, Lifecycle: organization.LifecycleConfig{Version: 1}, ArchiveTOTPPrimary: totp}) {
+		t.Fatal("lifecycle admitted without both TOTP profiles")
+	}
+	// A TOTP profile must be a genuine TOTP source beside its password
+	// profile, and needs MFAPassword; zero sources are neither.
+	for name, c := range map[string]ContributorConfig{
+		"without MFAPassword":    {OwnerTransferPrimary: password, OwnerTransferTOTPPrimary: totp},
+		"without password":       {MFAPassword: true, OwnerTransferTOTPPrimary: totp},
+		"not a TOTP source":      {MFAPassword: true, OwnerTransferPrimary: password, OwnerTransferTOTPPrimary: totp},
+		"lifecycle not a source": {MFAPassword: true, ArchivePrimary: password, ArchiveTOTPPrimary: totp},
+	} {
+		if validTOTPPrimaries(c) {
+			t.Fatal("an invalid TOTP owner profile was accepted", name)
+		}
+	}
+	if !validTOTPPrimaries(ContributorConfig{}) {
+		t.Fatal("no TOTP profile was refused")
+	}
+}

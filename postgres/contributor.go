@@ -43,6 +43,13 @@ type ContributorConfig struct {
 	// OwnerTransferPrimary explicitly enables the operation-bound password
 	// profile. Omission preserves the original operation set and command bytes.
 	OwnerTransferPrimary *passwordpg.ActionPrimarySource
+	// ArchiveTOTPPrimary, RestoreTOTPPrimary and OwnerTransferTOTPPrimary
+	// select a TOTP-enrolled owner's fresh credential-specific profile for
+	// the same operations (passwordpostgres.NewActionTOTPPrimarySource): a
+	// completed password/TOTP session plus a one-use action-bound TOTP
+	// step-up proof. They require MFAPassword and their password profile;
+	// a command's profile follows its original session.
+	ArchiveTOTPPrimary, RestoreTOTPPrimary, OwnerTransferTOTPPrimary *passwordpg.ActionPrimarySource
 	// MFAPassword opts into completed password/TOTP sessions for every
 	// mutation admitted here: Work fences the session's original factor
 	// enrollment and generation beside the actor's password and policy.
@@ -129,6 +136,9 @@ func NewContributor(repository *Repository, c ContributorConfig) (*Contributor, 
 		return nil, organization.ErrInvalidInput
 	}
 	if c.Lifecycle.Validate() != nil || c.Lifecycle.Version == 0 && (c.ArchivePrimary != nil || c.RestorePrimary != nil) || c.Lifecycle.Version == 1 && (!c.ArchivePrimary.Matches(string(organization.Archive), c.Lifecycle.ProofAudience) || !c.RestorePrimary.Matches(string(organization.Restore), c.Lifecycle.ProofAudience)) {
+		return nil, organization.ErrInvalidInput
+	}
+	if !validTOTPPrimaries(c) {
 		return nil, organization.ErrInvalidInput
 	}
 	keys := make(map[uint32]session.DigestKey, len(c.LookupKeys))
@@ -849,6 +859,15 @@ func (p *Contributor) admit(ctx context.Context, w kernel.Work, c nativeCommand,
 		}
 		// The MFA owner locks both real rows in canonical subject order through
 		// Work. Repeat at final commit; session validity alone is not this fence.
+		if c.original.MFAAuthentication() != (session.MFAAuthentication{}) {
+			// A TOTP-enrolled owner: fence the session factor and, for a
+			// transfer, the target's generation, enrolled or not.
+			factor, err := c.original.MFAAuthentication().Bindings()
+			if err != nil || factor.Method != "totp" {
+				return identity.ForbiddenError{}
+			}
+			return mfapg.RequireActionPrimaryTOTPFactors(ctx, w, p, command, factor.FactorID, mfapg.TOTPSessionFactorState{EnrollmentVersion: factor.EnrollmentVersion, AuthorityVersion: factor.FactorAuthorityVersion}, c.targetFactorVersion)
+		}
 		return mfapg.RequireActionPrimaryFactors(ctx, w, p, command, c.actorFactorVersion, c.targetFactorVersion)
 	}
 	return nil

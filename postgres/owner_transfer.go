@@ -35,27 +35,41 @@ func (s *Service) PrepareOwnerTransfer(ctx context.Context, r organization.Owner
 	if err != nil {
 		return PreparedCommand{}, err
 	}
-	admission, err := s.participant.config.OwnerTransferPrimary.Prepare(bounded, passwordpg.ActionPrimaryRequest{TenantID: x.Binding.TenantID, TargetSubjectID: x.Binding.UserID, CommandID: x.Binding.CommandID, RecordID: x.Binding.RecordID, Session: x.Bearer, Proof: x.OwnerTransferProof, Caller: s.transferCaller(x.Binding)})
-	if err != nil {
-		return PreparedCommand{}, storageError(bounded, err)
-	}
-	// Password/session custody does not establish current MFA policy. This
-	// selected SFA profile requires independently known-empty factor state for
-	// both subjects; freeze its epochs rather than inferring absence or silently
-	// accepting an MFA target under an SFA administrative operation.
+	// Password/session custody does not establish current MFA policy. Freeze
+	// both subjects' factor epochs. A TOTP-enrolled actor uses the TOTP
+	// profile, whose Work fences the target's generation enrolled or not.
+	// The password profile requires independently known-empty factor state
+	// for both subjects rather than inferring absence or silently accepting
+	// an MFA target under a single-factor administrative operation.
 	fields := membershipFields(x)
+	actorTOTP := false
 	for _, subject := range []struct {
 		user  identity.UserID
 		field string
-	}{{identity.UserID(x.Binding.ActorID), "action-primary.actor-factor-version"}, {x.Binding.UserID, "action-primary.target-factor-version"}} {
+		actor bool
+	}{{identity.UserID(x.Binding.ActorID), "action-primary.actor-factor-version", true}, {x.Binding.UserID, "action-primary.target-factor-version", false}} {
 		version, enrolled, err := mfapg.ReadPasswordSigninFactors(bounded, s.participant.repository.pool, x.Binding.TenantID, subject.user, s.config.Core.MaximumDuration)
 		if err != nil {
 			return PreparedCommand{}, storageError(bounded, err)
 		}
-		if enrolled || version == 0 {
+		if subject.actor {
+			actorTOTP = enrolled
+		}
+		if version == 0 || enrolled && !actorTOTP {
 			return PreparedCommand{}, organization.ErrForbidden
 		}
 		fields = append(fields, identity.FeatureField{Name: subject.field, Value: identity.FeatureValue{Kind: identity.FeatureUint64, Uint64: version}})
+	}
+	primary := s.participant.config.OwnerTransferPrimary
+	if actorTOTP {
+		primary = s.participant.config.OwnerTransferTOTPPrimary
+	}
+	if primary == nil {
+		return PreparedCommand{}, organization.ErrForbidden
+	}
+	admission, err := primary.Prepare(bounded, passwordpg.ActionPrimaryRequest{TenantID: x.Binding.TenantID, TargetSubjectID: x.Binding.UserID, CommandID: x.Binding.CommandID, RecordID: x.Binding.RecordID, Session: x.Bearer, Proof: x.OwnerTransferProof, Caller: s.transferCaller(x.Binding)})
+	if err != nil {
+		return PreparedCommand{}, storageError(bounded, err)
 	}
 	native, err := admission.Command(x.Binding, fields)
 	if err != nil {
@@ -73,12 +87,13 @@ func transferCaller(b identity.CommandBinding, now time.Time) authorization.Deci
 }
 
 func (p *Contributor) restoreTransfer(ctx context.Context, c nativeCommand, command identity.Command) (passwordpg.ActionPrimaryAdmission, error) {
-	if p.config.OwnerTransferPrimary == nil {
+	primary := actionPrimary(c.original, p.config.OwnerTransferPrimary, p.config.OwnerTransferTOTPPrimary)
+	if primary == nil {
 		return passwordpg.ActionPrimaryAdmission{}, identity.ForbiddenError{}
 	}
 	// Restore checks immutable signed originals only. Current session/directory
 	// and proof age/consumption remain protected by Admit/Consume/Check in Work.
-	return p.config.OwnerTransferPrimary.RestoreCommand(ctx, command, transferCaller(c.spec.Binding, c.originalTime()), session.CSRFToken{})
+	return primary.RestoreCommand(ctx, command, transferCaller(c.spec.Binding, c.originalTime()), session.CSRFToken{})
 }
 
 func (c nativeCommand) originalTime() time.Time {

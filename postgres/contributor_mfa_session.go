@@ -5,9 +5,11 @@ import (
 
 	identity "github.com/faustbrian/go-identity"
 	mfapg "github.com/faustbrian/go-identity/mfa/postgres"
+	passwordpg "github.com/faustbrian/go-identity/password/postgres"
 	kernel "github.com/faustbrian/go-identity/postgres"
 	"github.com/faustbrian/go-identity/session"
 	sessionpg "github.com/faustbrian/go-identity/session/postgres"
+	organization "github.com/faustbrian/go-organization"
 )
 
 // originalActorAdmission derives the acting user's original directory,
@@ -41,8 +43,42 @@ func requireActorSessionFactor(ctx context.Context, w kernel.Work, owner kernel.
 }
 
 // mfaPasswordProfileConflict reports MFAPassword combined with a profile that
-// stays single-factor: active organization, active team, owner transfer or
-// lifecycle.
+// stays single-factor: active organization, active team, and owner transfer
+// or lifecycle without their TOTP profiles.
 func mfaPasswordProfileConflict(c ContributorConfig) bool {
-	return c.MFAPassword && (c.ActiveOrganization || c.ActiveTeam != nil || c.OwnerTransferPrimary != nil || c.Lifecycle.Version != 0)
+	return c.MFAPassword && (c.ActiveOrganization || c.ActiveTeam != nil || c.OwnerTransferPrimary != nil && c.OwnerTransferTOTPPrimary == nil || c.Lifecycle.Version != 0 && (c.ArchiveTOTPPrimary == nil || c.RestoreTOTPPrimary == nil))
+}
+
+// validTOTPPrimaries requires each TOTP profile to be a TOTP source for its
+// exact operation and audience, beside its password profile, with MFAPassword.
+func validTOTPPrimaries(c ContributorConfig) bool {
+	for _, p := range []struct {
+		totp, password *passwordpg.ActionPrimarySource
+		op             organization.Operation
+		audience       string
+	}{
+		{c.ArchiveTOTPPrimary, c.ArchivePrimary, organization.Archive, c.Lifecycle.ProofAudience},
+		{c.RestoreTOTPPrimary, c.RestorePrimary, organization.Restore, c.Lifecycle.ProofAudience},
+		{c.OwnerTransferTOTPPrimary, c.OwnerTransferPrimary, organization.OwnerTransfer, ""},
+	} {
+		if p.totp == nil {
+			continue
+		}
+		if !c.MFAPassword || p.password == nil || !p.totp.TOTP() || p.password.TOTP() {
+			return false
+		}
+		if p.op != organization.OwnerTransfer && !p.totp.Matches(string(p.op), p.audience) {
+			return false
+		}
+	}
+	return true
+}
+
+// actionPrimary selects the operation's profile for an original session: the
+// TOTP profile for a completed password/TOTP session, else the password one.
+func actionPrimary(record session.Session, password, totp *passwordpg.ActionPrimarySource) *passwordpg.ActionPrimarySource {
+	if record.MFAAuthentication() != (session.MFAAuthentication{}) {
+		return totp
+	}
+	return password
 }

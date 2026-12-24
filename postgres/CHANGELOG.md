@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add `ContributorConfig.ArchiveTOTPPrimary`, `RestoreTOTPPrimary` and
+  `OwnerTransferTOTPPrimary`. With `MFAPassword`, a TOTP-enrolled owner
+  archives, restores and transfers with an action-bound TOTP step-up; Work
+  fences the session factor and, for a transfer, the target's factor
+  generation enrolled or not. Owner transfer and lifecycle no longer conflict
+  with `MFAPassword` when their TOTP profiles are selected.
+
 - Breaking: deletion plans are retained under their own operation,
   `RetainDeletionPlan` (identity.organization.deletion-plan), and request-key
   route, so one request key may serve a plan and its admission. Deployments
