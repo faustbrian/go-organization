@@ -36,7 +36,7 @@ func (r OwnerTransferOperationRequest) Validate() error {
 		return ErrInvalidInput
 	}
 	p := r.Proof
-	if _, err := authentication.NewProof(authentication.ProofSpec(p.Proof)); err != nil || p.Proof.Tenant != string(r.Authentication.TenantID) || p.Proof.Method != "password" || p.Proof.Assurance != authentication.AssuranceSingleFactor || p.Proof.Purpose != "identity.password.verify" || p.SessionVersion == 0 || len(p.SessionID) == 0 || len(p.SessionID) > 128 || p.Action != string(OwnerTransfer) {
+	if _, err := authentication.NewProof(authentication.ProofSpec(p.Proof)); err != nil || p.Proof.Tenant != string(r.Authentication.TenantID) || p.Action != string(OwnerTransfer) || !actionProofShape(p, OwnerTransfer) || p.SessionVersion == 0 || len(p.SessionID) == 0 || len(p.SessionID) > 128 {
 		return ErrInvalidInput
 	}
 	// ReauthenticationProof requires 1..128 visible ASCII session bytes. Check

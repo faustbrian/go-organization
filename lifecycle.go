@@ -222,5 +222,30 @@ func (s *Service) validLifecycleProof(observed session.GetResult, proof authenti
 	// REFERENCE_CONFIGURATION session.fresh_for assigns sensitive operations a
 	// 15-minute ceiling. Native password custody still verifies/consumes the
 	// signed record and current credential in the one protected Work.
-	return e == nil && proof.Proof.Method == "password" && proof.Proof.Assurance == authentication.AssuranceSingleFactor && proof.Validate(authentication.ReauthenticationUse{ProofUse: authentication.ProofUse{Tenant: string(b.TenantID), Subject: string(b.UserID), Purpose: "identity.password.verify", Audience: s.config.Lifecycle.ProofAudience, Now: now}, SessionID: b.SessionID, SessionVersion: b.Version, Action: string(op), MaximumAge: 15 * time.Minute}) == nil
+	return e == nil && s.freshActionProof(observed.Session, b, proof, op, s.config.Lifecycle.ProofAudience, now)
+}
+
+// freshActionProof checks an owner action's fresh credential-specific proof
+// structurally, for its original session: a single-factor password session
+// proves with a password proof, and a completed password/TOTP session (with
+// MFAPassword) with a TOTP step-up proof whose purpose is the action itself.
+// The native owner still verifies the signed record, the current credential
+// and factor, and consumes the proof once in its protected Work.
+func (s *Service) freshActionProof(record session.Session, b session.SessionSpec, proof authentication.ReauthenticationProof, op Operation, audience string, now time.Time) bool {
+	method, assurance, purpose := "password", authentication.AssuranceSingleFactor, authentication.Purpose("identity.password.verify")
+	if b.Authentication.Proof.Method == "password" && record.MFAAuthentication() != (session.MFAAuthentication{}) {
+		if !s.mfaPasswordSession(record, b) {
+			return false
+		}
+		method, assurance, purpose = "totp", authentication.AssuranceMultiFactor, authentication.Purpose(op)
+	}
+	return proof.Proof.Method == method && proof.Proof.Assurance == assurance && proof.Validate(authentication.ReauthenticationUse{ProofUse: authentication.ProofUse{Tenant: string(b.TenantID), Subject: string(b.UserID), Purpose: purpose, Audience: audience, Now: now}, SessionID: b.SessionID, SessionVersion: b.Version, Action: string(op), MaximumAge: 15 * time.Minute}) == nil
+}
+
+// actionProofShape reports a structurally valid owner action proof for op:
+// a password proof, or a TOTP step-up proof whose purpose is op.
+func actionProofShape(p authentication.ReauthenticationProof, op Operation) bool {
+	password := p.Proof.Method == "password" && p.Proof.Assurance == authentication.AssuranceSingleFactor && p.Proof.Purpose == "identity.password.verify"
+	totp := p.Proof.Method == "totp" && p.Proof.Assurance == authentication.AssuranceMultiFactor && p.Proof.Purpose == authentication.Purpose(op)
+	return password || totp
 }

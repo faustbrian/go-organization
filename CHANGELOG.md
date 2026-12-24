@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- With `Config.MFAPassword`, owner transfer and lifecycle accept a completed
+  password/TOTP session's TOTP step-up proof, whose purpose is the action
+  itself, beside the single-factor password proof.
+
 - Add `RetainDeletionPlan`, the identity.organization.deletion-plan operation
   that retains the plan `Delete` cites. It has its own descriptor and
   request-key route, so one request key may serve a plan and its admission.

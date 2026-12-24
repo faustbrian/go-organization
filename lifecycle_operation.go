@@ -34,7 +34,7 @@ func (r LifecycleOperationRequest) Validate() error {
 		return ErrInvalidInput
 	}
 	p := r.Proof
-	if _, err := authentication.NewProof(authentication.ProofSpec(p.Proof)); err != nil || p.Proof.Tenant != string(r.Authentication.TenantID) || p.Proof.Method != "password" || p.Proof.Assurance != authentication.AssuranceSingleFactor || p.Proof.Purpose != "identity.password.verify" || p.SessionVersion == 0 || len(p.SessionID) == 0 || len(p.SessionID) > 128 || !lifecycleMutation(Operation(p.Action)) {
+	if _, err := authentication.NewProof(authentication.ProofSpec(p.Proof)); err != nil || p.Proof.Tenant != string(r.Authentication.TenantID) || !lifecycleMutation(Operation(p.Action)) || !actionProofShape(p, Operation(p.Action)) || p.SessionVersion == 0 || len(p.SessionID) == 0 || len(p.SessionID) > 128 {
 		return ErrInvalidInput
 	}
 	// ReauthenticationProof's public contract requires 1..128 visible ASCII

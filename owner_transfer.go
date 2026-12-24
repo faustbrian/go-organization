@@ -100,7 +100,7 @@ func (s *Service) validOwnerTransferProof(observed session.GetResult, proof auth
 		return false
 	}
 	spec, err := observed.Session.Bindings()
-	return err == nil && proof.Proof.Method == "password" && proof.Proof.Assurance == authentication.AssuranceSingleFactor && proof.Validate(authentication.ReauthenticationUse{ProofUse: authentication.ProofUse{Tenant: string(spec.TenantID), Subject: string(spec.UserID), Purpose: "identity.password.verify", Audience: s.config.OwnerTransferAudience, Now: now}, SessionID: spec.SessionID, SessionVersion: spec.Version, Action: string(OwnerTransfer), MaximumAge: 15 * time.Minute}) == nil
+	return err == nil && s.freshActionProof(observed.Session, spec, proof, OwnerTransfer, s.config.OwnerTransferAudience, now)
 }
 
 func validOwnerTransferAudience(value string) bool {
