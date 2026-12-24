@@ -49,7 +49,7 @@ func driftedDeletionPlanService(t *testing.T, f *ownerFixture) *organizationpg.D
 	}
 	profile := organization.DeletionPreparationConfig{Version: 1, ProofAudience: transferAudience, ConsumerManifestVersion: "native-plan-v1"}
 	for i, consumer := range organization.OrganizationDeletionConsumers() {
-		profile.Consumers = append(profile.Consumers, organization.DeletionConsumerContract{ID: consumer, Version: uint64(1 + min(i, 1))})
+		profile.Consumers = append(profile.Consumers, organization.NewDeletionConsumerContract(consumer, uint64(1+min(i, 1))))
 	}
 	s, err := organizationpg.NewDeletionPlanService(f.ctx, slugNativeOperationService(t, f.service), organizationpg.DeletionPlanConfig{Profile: profile, Primary: primary})
 	if err != nil {
@@ -175,7 +175,7 @@ func (d deletionCase) replicaExec(t *testing.T, statement string, args ...any) {
 func nativeDeletionProfile() organization.DeletionPreparationConfig {
 	profile := organization.DeletionPreparationConfig{Version: 1, ProofAudience: transferAudience, ConsumerManifestVersion: "native-plan-v1"}
 	for _, consumer := range organization.OrganizationDeletionConsumers() {
-		profile.Consumers = append(profile.Consumers, organization.DeletionConsumerContract{ID: consumer, Version: 1})
+		profile.Consumers = append(profile.Consumers, organization.NewDeletionConsumerContract(consumer, 1))
 	}
 	return profile
 }

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Breaking: admission freezes the plan's consumer manifest per cascade in
+  `organization.deletion_cascade_consumers` (`DeletionManifestMigrationSource`,
+  required before admitting deletions), and closure and acknowledgements read
+  it instead of a configured profile; `DeletionClosureConfig.Profile` is gone.
+  A consumer installed after admission never blocks an older cascade. Closure
+  completes locally with an external limitation (status 8) when every other
+  consumer is complete and each remaining external consumer's latest
+  acknowledgement is an unsupported external delete with a waiver in the
+  append-only `organization.deletion_waivers`, which the database admits only
+  for external consumers of unclosed deletions.
+
 - Add terminal deletion closure. `DeletionClosureMigrationSource` adds the
   append-only `organization.deletion_acknowledgements` and
   `organization.deletion_closures` tables and a guard that makes the

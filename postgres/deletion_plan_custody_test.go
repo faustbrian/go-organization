@@ -146,7 +146,7 @@ func deletionCustodyFixture(t *testing.T) (*envelope.Service, kernel.RequestKeyP
 	binding := identity.CommandBinding{CommandID: identity.CommandID(id), TenantID: "tenant", UserID: "owner", ActorID: "owner", ActorKind: authorization.SubjectUser, RecordID: "organization", OperationID: op.OperationID, SchemaID: op.SchemaID, SchemaVersion: op.SchemaVersion, PolicyID: "policy", PolicyVersion: 1, CorrelationID: "original"}
 	profile := organization.DeletionPreparationConfig{Version: 1, ProofAudience: "organization-action", ConsumerManifestVersion: "manifest-v1"}
 	for _, consumer := range organization.OrganizationDeletionConsumers() {
-		profile.Consumers = append(profile.Consumers, organization.DeletionConsumerContract{ID: consumer, Version: 1})
+		profile.Consumers = append(profile.Consumers, organization.NewDeletionConsumerContract(consumer, 1))
 	}
 	plan := organization.DeletionPlanSpec{Key: organization.DeletionPlanKey{TenantID: "tenant", OrganizationID: "organization", CascadeID: organization.CascadeID(id), Generation: 1}, OrganizationVersion: 4, ProfileVersion: 1, ArchivedAt: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), ConsumerManifestVersion: profile.ConsumerManifestVersion, Consumers: profile.Consumers}
 	prepared := kernel.RequestKeyPreparationBinding{Namespace: "native-org", Scope: kernel.RequestKeyScope{TenantID: "tenant", ActorID: "owner", ActorKind: authorization.SubjectUser, Method: "POST", RouteID: op.OperationID}, Admission: kernel.RequestKeyAdmission{CommandID: binding.CommandID, FingerprintKeyVersion: 1}, Feature: kernel.FeatureRegistration{Contributor: kernel.ContributorDescriptor{Owner: "organization/postgres", ContractID: "organization.membership", Version: 1}, Operation: op}, PolicyVersion: 1, IntentDigest: [32]byte{1}}

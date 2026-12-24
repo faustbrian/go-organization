@@ -64,6 +64,9 @@ func (f *ownerFixture) add(t *testing.T, tenant, user string, role organization.
 type ownerFixture struct {
 	*orgFixture
 	proofOwner *passwordpg.ReauthenticationService
+	// uninstalled names catalog deletion consumers this deployment leaves out
+	// of the manifests its plans freeze.
+	uninstalled []string
 }
 
 // Use only actual native proof issuance, admission, signing, risk/audit and

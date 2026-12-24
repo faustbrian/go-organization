@@ -63,7 +63,11 @@ func deletionAdmissionFixture(t *testing.T) *ownerFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner, err := migrations.NewRunner(migrationList(append(append(append(append(history[len(f.history):], holds...), cascades...), plans...), closures...)), backend)
+	manifests, err := (organizationpg.DeletionManifestMigrationSource{Version: 365}).Load(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := migrations.NewRunner(migrationList(append(append(append(append(append(history[len(f.history):], holds...), cascades...), plans...), closures...), manifests...)), backend)
 	if err != nil {
 		t.Fatal(err)
 	}

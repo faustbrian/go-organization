@@ -66,8 +66,13 @@ func validateDeletionPlanRecord(b kernel.RequestKeyPreparationBinding, r deletio
 	if err != nil || selected.Digest() != plan.Digest() {
 		return deletionPlanProjection{}, organization.ErrConflict
 	}
-	for _, required := range organization.OrganizationDeletionConsumers() {
-		if !slices.ContainsFunc(profile.Consumers, func(c organization.DeletionConsumerContract) bool { return c.ID == required }) {
+	// The manifest names the organization owner and only catalog consumers;
+	// which of them are installed is the composition's decision.
+	if !slices.ContainsFunc(profile.Consumers, func(c organization.DeletionConsumerContract) bool { return c.ID == "organization" }) {
+		return deletionPlanProjection{}, organization.ErrInvalidInput
+	}
+	for _, c := range profile.Consumers {
+		if !slices.Contains(organization.OrganizationDeletionConsumers(), c.ID) {
 			return deletionPlanProjection{}, organization.ErrInvalidInput
 		}
 	}

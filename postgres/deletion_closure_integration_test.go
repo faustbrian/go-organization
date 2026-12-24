@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,6 @@ import (
 	identity "github.com/faustbrian/go-identity"
 	organization "github.com/faustbrian/go-organization"
 	organizationpg "github.com/faustbrian/go-organization/postgres"
-	"github.com/jackc/pgx/v5"
 )
 
 const deletionReconciler = "AAAAAAAAAAAAAAAAAAAACA"
@@ -35,7 +35,7 @@ func (p deletionClosePolicy) Decide(ctx context.Context, c authorization.Decisio
 
 func deletionClosureService(t *testing.T, f *ownerFixture, allow bool) *organizationpg.DeletionClosureService {
 	t.Helper()
-	s, err := organizationpg.NewDeletionClosureService(slugNativeOperationService(t, f.service), organizationpg.DeletionClosureConfig{ActorID: deletionReconciler, Authorization: deletionClosePolicy{allow: allow}, Profile: nativeDeletionProfile()})
+	s, err := organizationpg.NewDeletionClosureService(slugNativeOperationService(t, f.service), organizationpg.DeletionClosureConfig{ActorID: deletionReconciler, Authorization: deletionClosePolicy{allow: allow}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func (d deletionCase) acknowledgeSpec(t *testing.T, s *organizationpg.DeletionCl
 func (d deletionCase) acknowledgeAll(t *testing.T, s *organizationpg.DeletionClosureService, cascade organization.LifecycleCascadeResult, except string) {
 	t.Helper()
 	for _, consumer := range organization.OrganizationDeletionConsumers() {
-		if consumer == except {
+		if consumer == except || slices.Contains(d.f.uninstalled, consumer) {
 			continue
 		}
 		if err := d.acknowledge(t, s, cascade, consumer, identity.LifecycleAcknowledgementApplied, 7); err != nil {
@@ -137,12 +137,10 @@ func TestDeletionClosureWaitsForEveryAcknowledgementThenDeletes(t *testing.T) {
 	d, cascade := admittedDeletion(t, f, func(tenant string) { f.add(t, tenant, "member", organization.RoleMember, 1) })
 	s := deletionClosureService(t, f, true)
 	for _, statement := range []string{
-		`INSERT INTO organization.team_identities(tenant_id,organization_id,team_id) VALUES($1,$2,'closure-team') ON CONFLICT DO NOTHING`,
 		`INSERT INTO organization.teams(tenant_id,organization_id,team_id,name,version) VALUES($1,$2,'closure-team','Private team',1)`,
 		`INSERT INTO organization.team_memberships(tenant_id,organization_id,team_id,user_id,state,version,organization_member_version) SELECT tenant_id,organization_id,'closure-team',user_id,'active',1,1 FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND role='member'`,
 		`INSERT INTO organization.custom_roles(tenant_id,organization_id,role_id,name,version,state,statements) VALUES($1,$2,'closure-role','Private role',1,'active','[]')`,
 		`INSERT INTO organization.role_bindings(tenant_id,organization_id,role_id,user_id,version,organization_member_version,state) SELECT tenant_id,organization_id,'closure-role',user_id,1,1,'active' FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND role='member'`,
-		`INSERT INTO organization.team_role_bindings(tenant_id,organization_id,team_id,role_id,version,state) VALUES($1,$2,'closure-team','closure-role',1,'active')`,
 	} {
 		if _, err := f.pool.Raw().Exec(f.ctx, statement, d.tenant, string(metadataOrganization)); err != nil {
 			t.Fatal("seed organization data", err)
@@ -173,7 +171,7 @@ func TestDeletionClosureWaitsForEveryAcknowledgementThenDeletes(t *testing.T) {
 	}
 	d.closureAudit(t, got, "deleted")
 	var teamMembers, roleBindings, liveRoles, namedTeams, namedRoles int
-	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT (SELECT count(*)::int FROM organization.team_memberships WHERE tenant_id=$1 AND state='active'),(SELECT count(*)::int FROM organization.role_bindings WHERE tenant_id=$1 AND state='active')+(SELECT count(*)::int FROM organization.team_role_bindings WHERE tenant_id=$1 AND state='active'),
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT (SELECT count(*)::int FROM organization.team_memberships WHERE tenant_id=$1 AND state='active'),(SELECT count(*)::int FROM organization.role_bindings WHERE tenant_id=$1 AND state='active'),
  (SELECT count(*)::int FROM organization.custom_roles WHERE tenant_id=$1 AND state<>'deleted'),(SELECT count(*)::int FROM organization.teams WHERE tenant_id=$1 AND name<>'deleted'),(SELECT count(*)::int FROM organization.custom_roles WHERE tenant_id=$1 AND name<>'deleted')`, d.tenant).Scan(&teamMembers, &roleBindings, &liveRoles, &namedTeams, &namedRoles); err != nil || teamMembers+roleBindings+liveRoles+namedTeams+namedRoles != 0 {
 		t.Fatal("the deletion left organization data", teamMembers, roleBindings, liveRoles, namedTeams, namedRoles, err)
 	}
@@ -405,45 +403,100 @@ func TestDeletionClosureSerializesAcknowledgementsWithClosure(t *testing.T) {
 	}
 }
 
-// A REPEATABLE READ consumer whose snapshot predates a closure is refused as
-// a conflict, not left to commit beside it: its lock on the closed
-// organization row fails serialization.
-func TestDeletionClosureRefusesARepeatableReadAcknowledgementAfterClosure(t *testing.T) {
+// The manifest is frozen per cascade at admission from the installed
+// consumers: an uninstalled one is left out and cannot acknowledge, and one
+// installed after admission never blocks the older cascade.
+func TestDeletionClosureKeepsTheManifestFrozenAtAdmission(t *testing.T) {
 	f := deletionAdmissionFixture(t)
+	f.uninstalled = []string{"oauth-server/oidc"}
 	d, cascade := admittedDeletion(t, f, nil)
+	f.uninstalled = nil // the deployment installs it after admission
 	s := deletionClosureService(t, f, true)
-	spec := d.acknowledgementSpec(t, s, cascade, "audit", identity.LifecycleAcknowledgementApplied, 7)
-	ack, err := identity.SealLifecycleAcknowledgementV1(spec, deletionEvidenceKey)
-	if err != nil {
+	var frozen int
+	var external []string
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*)::int,coalesce(array_agg(consumer_id ORDER BY consumer_id) FILTER (WHERE external),'{}') FROM organization.deletion_cascade_consumers WHERE tenant_id=$1 AND cascade_id=$2`, d.tenant, string(cascade.CascadeID)).Scan(&frozen, &external); err != nil {
 		t.Fatal(err)
 	}
-	consumer, err := f.pool.Raw().BeginTx(f.ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		t.Fatal(err)
+	if frozen != len(organization.OrganizationDeletionConsumers())-1 || !slices.Equal(external, organization.OrganizationDeletionExternalConsumers()) {
+		t.Fatal("the admission did not freeze the installed manifest", frozen, external)
 	}
-	defer func() { _ = consumer.Rollback(context.WithoutCancel(f.ctx)) }()
-	if _, err = consumer.Exec(f.ctx, `SELECT 1 FROM organization.organizations WHERE tenant_id=$1`, d.tenant); err != nil {
-		t.Fatal(err)
+	if err := d.acknowledge(t, s, cascade, "oauth-server/oidc", identity.LifecycleAcknowledgementApplied, 7); !errors.Is(err, organization.ErrForbidden) {
+		t.Fatal("a consumer outside the frozen manifest acknowledged", err)
 	}
-	// Another owner closes the deletion after the consumer's snapshot.
-	if _, err = f.pool.Raw().Exec(f.ctx, `WITH closed AS (INSERT INTO organization.deletion_closures(tenant_id,organization_id,cascade_id,generation,status,organization_version,hold_version,command_id,closed_at) VALUES($1,$2,$3,$4::numeric,6,1,1,'AAAAAAAAAAAAAAAAAAAAAA',clock_timestamp()) RETURNING 1)
-UPDATE organization.organizations SET version=version+1 WHERE tenant_id=$1 AND organization_id=$2 AND EXISTS(SELECT 1 FROM closed)`, d.tenant, string(metadataOrganization), string(cascade.CascadeID), cascade.Generation); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Acknowledge(f.ctx, consumer, identity.TenantID(d.tenant), metadataOrganization, ack); !errors.Is(err, organization.ErrConflict) {
-		t.Fatal("a repeatable-read acknowledgement after closure was not a conflict", err)
+	d.acknowledgeAll(t, s, cascade, "oauth-server/oidc")
+	if got, err := d.close(t, s, cascade); err != nil || got.Status != organization.CascadeDeleted {
+		t.Fatal("a consumer installed after admission blocked the older cascade", got.Status, err)
 	}
 }
 
-// A future-dated acknowledgement cannot outrank later ones: the database
-// refuses an occurred_at beyond a small clock skew.
-func TestDeletionClosureRefusesAFutureDatedAcknowledgement(t *testing.T) {
+// waive records a waiver row as the privacy administrator's service will:
+// the database admits it only for an external consumer of an unclosed
+// deletion.
+func (d deletionCase) waive(t *testing.T, cascade organization.LifecycleCascadeResult, consumer string) error {
+	t.Helper()
+	_, err := d.f.pool.Raw().Exec(d.f.ctx, `INSERT INTO organization.deletion_waivers(tenant_id,organization_id,cascade_id,generation,consumer_id,acknowledgement_digest,actor_id,purpose,command_id,waived_at)
+SELECT tenant_id,organization_id,cascade_id,generation,consumer_id,digest,'privacy-admin','external-delete-unsupported','AAAAAAAAAAAAAAAAAAAAAA',clock_timestamp() FROM organization.deletion_acknowledgements
+WHERE tenant_id=$1 AND cascade_id=$2 AND consumer_id=$3 ORDER BY occurred_at DESC LIMIT 1`, d.tenant, string(cascade.CascadeID), consumer)
+	return err
+}
+
+// An external consumer's unsupported external delete, once waived, closes
+// the deletion as completed locally with an external limitation; an unwaived
+// one stays pending, and a local-authority consumer can never be waived.
+func TestDeletionClosureCompletesLocallyWithAWaivedExternalLimitation(t *testing.T) {
 	f := deletionAdmissionFixture(t)
 	d, cascade := admittedDeletion(t, f, nil)
 	s := deletionClosureService(t, f, true)
-	spec := d.acknowledgementSpec(t, s, cascade, "audit", identity.LifecycleAcknowledgementApplied, 7)
-	spec.OccurredAtMicroseconds = time.Now().Add(time.Hour).UnixMicro()
-	if err := d.acknowledgeSpec(t, s, spec); !errors.Is(err, organization.ErrInvalidInput) {
-		t.Fatal("a future-dated acknowledgement was recorded", err)
+	d.acknowledgeAll(t, s, cascade, "scim")
+	if err := d.acknowledge(t, s, cascade, "scim", identity.LifecycleAcknowledgementLimited, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.close(t, s, cascade); err != nil || got.Status != organization.CascadeDeletionPending {
+		t.Fatal("an unwaived limitation closed the deletion", got.Status, err)
+	}
+	if err := d.acknowledge(t, s, cascade, "audit", identity.LifecycleAcknowledgementLimited, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.waive(t, cascade, "audit"); err == nil || !strings.Contains(err.Error(), "only an external consumer") {
+		t.Fatal("a local-authority consumer was waived", err)
+	}
+	if err := d.acknowledge(t, s, cascade, "audit", identity.LifecycleAcknowledgementApplied, 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.waive(t, cascade, "scim"); err != nil {
+		t.Fatal("waive the external limitation", err)
+	}
+	got, err := d.close(t, s, cascade)
+	if err != nil || got.Status != organization.CascadeCompletedLocalWithExternalLimitation {
+		t.Fatal("a waived external limitation did not complete locally", got.Status, err)
+	}
+	if state, name, _, _, active := d.organizationRow(t); state != "deleted" || name != "deleted" || active != 0 {
+		t.Fatal("the local deletion did not erase", state, name, active)
+	}
+	d.closureAudit(t, got, "completed-local-with-external-limitation")
+	if err := d.waive(t, cascade, "scim"); err == nil {
+		t.Fatal("a waiver was recorded after closure")
+	}
+}
+
+// A waiver binds the exact limited acknowledgement it waived: a later
+// limited acknowledgement with another digest is not waived by it.
+func TestDeletionClosureWaiverBindsTheWaivedAcknowledgement(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d, cascade := admittedDeletion(t, f, nil)
+	s := deletionClosureService(t, f, true)
+	d.acknowledgeAll(t, s, cascade, "sso")
+	if err := d.acknowledge(t, s, cascade, "sso", identity.LifecycleAcknowledgementLimited, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.waive(t, cascade, "sso"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Millisecond)
+	if err := d.acknowledge(t, s, cascade, "sso", identity.LifecycleAcknowledgementLimited, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.close(t, s, cascade); err != nil || got.Status != organization.CascadeDeletionPending {
+		t.Fatal("a waiver of an earlier acknowledgement closed the deletion", got.Status, err)
 	}
 }

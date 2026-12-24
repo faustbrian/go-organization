@@ -299,7 +299,21 @@ func (p *Contributor) admitDeletion(ctx context.Context, w kernel.Work, c native
 	digest := in.Plan.Digest()
 	_, err = w.Exec(ctx, `INSERT INTO organization.deletion_cascades(tenant_id,organization_id,cascade_id,generation,plan_digest,organization_version,hold_version,status,command_id,admitted_at) VALUES($1,$2,$3,$4::numeric,$5,$6::numeric,$7::numeric,$8,$9,clock_timestamp())`,
 		string(b.TenantID), string(c.org.ID), string(spec.Key.CascadeID), strconv.FormatUint(spec.Key.Generation, 10), digest[:], strconv.FormatUint(c.org.Version, 10), strconv.FormatUint(record.Version, 10), int16(organization.CascadeDeletionPending), string(b.CommandID))
-	return err
+	if err != nil {
+		return err
+	}
+	// The plan's manifest is frozen with the cascade: a consumer installed
+	// later never joins, and none leaves.
+	for _, consumer := range spec.Consumers {
+		if consumer.Version > 1<<31-1 {
+			return identity.InvalidInputError{Field: "deletion_manifest"}
+		}
+		if _, err = w.Exec(ctx, `INSERT INTO organization.deletion_cascade_consumers(tenant_id,organization_id,cascade_id,generation,consumer_id,contract_version,external) VALUES($1,$2,$3,$4::numeric,$5,$6,$7)`,
+			string(b.TenantID), string(c.org.ID), string(spec.Key.CascadeID), strconv.FormatUint(spec.Key.Generation, 10), consumer.ID, int64(consumer.Version), consumer.External); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // checkDeletionCommit repeats the deletion fences before the Work commits.
