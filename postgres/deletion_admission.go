@@ -302,6 +302,9 @@ func (p *Contributor) admitDeletion(ctx context.Context, w kernel.Work, c native
 	if err != nil {
 		return err
 	}
+	if err = recordAdmissionBinding(ctx, w, b, c.org.ID, spec.Key.CascadeID, spec.Key.Generation); err != nil {
+		return err
+	}
 	// The plan's manifest is frozen with the cascade: a consumer installed
 	// later never joins, and none leaves.
 	for _, consumer := range spec.Consumers {

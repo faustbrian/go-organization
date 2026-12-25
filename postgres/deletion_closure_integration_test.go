@@ -923,3 +923,23 @@ func grantPermissionChecks(t *testing.T, f *ownerFixture) map[string]func(tenant
 	}
 	return checks
 }
+
+func TestDeletionAdmissionKeepsItsCommandBinding(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d, cascade := admittedDeletion(t, f, nil)
+	var raw []byte
+	var command string
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT b.binding,c.command_id FROM organization.deletion_admission_bindings b JOIN organization.deletion_cascades c USING(tenant_id,cascade_id) WHERE b.tenant_id=$1 AND b.cascade_id=$2 AND b.generation=$3::numeric`, d.tenant, string(cascade.CascadeID), cascade.Generation).Scan(&raw, &command); err != nil {
+		t.Fatal("the admission binding was not kept", err)
+	}
+	binding, err := organizationpg.DecodeAdmissionBinding(raw, identity.TenantID(d.tenant), metadataOrganization, identity.CommandID(command))
+	if err != nil || binding.ActorID != identity.ActorID(transferUser("owner")) || binding.OperationID != organization.Delete.Descriptor().OperationID {
+		t.Fatal("the kept binding is not the admission's", binding.ActorID, binding.OperationID, err)
+	}
+	if _, err := organizationpg.DecodeAdmissionBinding(raw, identity.TenantID(d.tenant), "another-organization", identity.CommandID(command)); err == nil {
+		t.Fatal("a kept binding decoded for another organization")
+	}
+	if _, err := f.pool.Raw().Exec(f.ctx, `UPDATE organization.deletion_admission_bindings SET binding=binding WHERE tenant_id=$1`, d.tenant); err == nil || !strings.Contains(err.Error(), "append-only") {
+		t.Fatal("a kept admission binding was changed", err)
+	}
+}
