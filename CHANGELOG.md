@@ -31,7 +31,6 @@
   its operation ID is the reconciler's exact authorization action on the
   organization resource. `DeletionClosedEvent` is its single lifecycle event
   for both the deleted and the held-archived outcome.
-||||||| parent of 7ba9811 (feat: admit passkey sessions with Config.Passkey)
 
 - With `Config.MFAPassword`, the active organization service also admits a
   completed password/TOTP session for selecting, clearing and reading the
