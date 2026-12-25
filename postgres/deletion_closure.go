@@ -606,9 +606,11 @@ func (s *DeletionClosureService) AcknowledgeOrganization(ctx context.Context, te
 // and team role bindings, custom roles, provider role grants, directory
 // membership and directory team role grants) and acknowledges applied once
 // none remain. Archive already denies their authority; removal makes the
-// denial explicit before closure and is permitted under a legal hold, as the
-// grants' own revocations are. It reports whether grants may remain, in which
-// case the caller calls again.
+// denial explicit before closure. While the organization's legal hold is
+// held or unknown it only revokes, keeping every record: provider role grants
+// keep their roles, directory team role grants are not deleted, and nothing
+// is acknowledged, as a held deletion closes archived-held without it. It
+// reports whether grants may remain, in which case the caller calls again.
 func (s *DeletionClosureService) AcknowledgeAuthorization(ctx context.Context, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64, key identity.LifecycleAcknowledgementEvidenceKey, limit int) (remaining bool, err error) {
 	if ctx == nil || s == nil || !scope(string(tenant)) || !scope(string(org)) || generation == 0 || limit < 1 || limit > 1000 {
 		return false, organization.ErrInvalidInput
@@ -618,7 +620,7 @@ func (s *DeletionClosureService) AcknowledgeAuthorization(ctx context.Context, t
 	defer cancel()
 	var refused error
 	err = pgx.BeginFunc(bounded, s.operations.source.participant.repository.pool.Raw(), func(tx pgx.Tx) error {
-		remaining, refused = s.acknowledgeLocal(bounded, tx, "authorization", tenant, org, cascade, generation, key, core.Clock.Now(), func() (bool, error) {
+		remaining, refused = s.acknowledgeLocal(bounded, tx, "authorization", tenant, org, cascade, generation, key, core.Clock.Now(), func() (bool, bool, error) {
 			return removeDeletedGrants(bounded, tx, tenant, org, limit)
 		})
 		return refused
@@ -638,48 +640,78 @@ func (s *DeletionClosureService) AcknowledgeAuthorization(ctx context.Context, t
 // their roles, directory membership grants deactivate, and directory team
 // role grants are deleted as their native revocation deletes them. Each entry
 // is a table name and the statement over the ctids its batch selected.
-var deletedGrantRemovals = []struct{ table, live, remove string }{
-	{"role_bindings", `state='active'`, `UPDATE organization.role_bindings SET state='removed'`},
-	{"team_role_bindings", `state='active'`, `UPDATE organization.team_role_bindings SET state='removed'`},
-	{"custom_roles", `state='active'`, `UPDATE organization.custom_roles SET state='deleted'`},
+var deletedGrantRemovals = []struct {
+	table, live, remove string
+	// erases marks a removal that destroys the grant's record, which a
+	// legal hold forbids.
+	erases bool
+}{
+	{"role_bindings", `state='active'`, `UPDATE organization.role_bindings SET state='removed'`, false},
+	{"team_role_bindings", `state='active'`, `UPDATE organization.team_role_bindings SET state='removed'`, false},
+	{"custom_roles", `state='active'`, `UPDATE organization.custom_roles SET state='deleted'`, false},
 	// A grant of a deleted provider is retired by the sso consumer and kept
 	// as immutable history; it confers nothing and is left to that owner.
-	{"provider_role_grants", `cardinality(role_ids)>0 AND NOT EXISTS(SELECT 1 FROM organization.provider_role_sources s WHERE s.tenant_id=g.tenant_id AND s.organization_id=g.organization_id AND s.provider_id=g.provider_id AND s.deletion_cascade_id IS NOT NULL)`, `UPDATE organization.provider_role_grants SET role_ids='{}'`},
-	{"directory_membership_grants", `active`, `UPDATE organization.directory_membership_grants SET active=false,version=version+1`},
-	{"directory_team_role_grants", `true`, `DELETE FROM organization.directory_team_role_grants`},
+	{"provider_role_grants", `cardinality(role_ids)>0 AND NOT EXISTS(SELECT 1 FROM organization.provider_role_sources s WHERE s.tenant_id=g.tenant_id AND s.organization_id=g.organization_id AND s.provider_id=g.provider_id AND s.deletion_cascade_id IS NOT NULL)`, `UPDATE organization.provider_role_grants SET role_ids='{}'`, true},
+	{"directory_membership_grants", `active`, `UPDATE organization.directory_membership_grants SET active=false,version=version+1`, false},
+	{"directory_team_role_grants", `true`, `DELETE FROM organization.directory_team_role_grants`, true},
 }
 
 // removeDeletedGrants removes at most limit live grants of an archived
-// organization and reports whether any may remain. A table whose module is
-// not installed holds none.
-func removeDeletedGrants(ctx context.Context, tx pgx.Tx, tenant identity.TenantID, org organization.ID, limit int) (bool, error) {
+// organization. It reports whether any may remain and whether the consumer
+// may seal: only an unheld organization with no live grant left. The hold is
+// read under a share lock on the organization row, which serializes it with
+// a concurrent hold change. A table whose module is not installed holds none.
+func removeDeletedGrants(ctx context.Context, tx pgx.Tx, tenant identity.TenantID, org organization.ID, limit int) (remaining, seal bool, err error) {
+	var unheld bool
+	err = tx.QueryRow(ctx, `SELECT deletion_legal_hold IS FALSE AND deletion_legal_hold_version IS NOT NULL FROM organization.organizations WHERE tenant_id=$1 AND organization_id=$2 AND state='archived' FOR SHARE`, string(tenant), string(org)).Scan(&unheld)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, organization.ErrConflict
+	}
+	if err != nil {
+		return false, false, storageError(ctx, err)
+	}
 	budget := limit
+	var installed []string
 	for _, removal := range deletedGrantRemovals {
 		var present, retirement bool
 		if err := tx.QueryRow(ctx, `SELECT to_regclass('organization.'||$1) IS NOT NULL,
  EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('organization.provider_role_sources') AND attname='deletion_cascade_id' AND NOT attisdropped)`, removal.table).Scan(&present, &retirement); err != nil {
-			return false, storageError(ctx, err)
+			return false, false, storageError(ctx, err)
 		}
-		if !present {
+		if !present || removal.erases && !unheld {
 			continue
 		}
 		live := removal.live
 		if removal.table == "provider_role_grants" && !retirement {
 			live = `cardinality(role_ids)>0`
 		}
+		installed = append(installed, `EXISTS(SELECT 1 FROM organization.`+removal.table+` g WHERE g.tenant_id=$1 AND g.organization_id=$2 AND `+live+`)`)
 		// #nosec G202 -- every fragment is a constant from deletedGrantRemovals.
 		tag, err := tx.Exec(ctx, removal.remove+` WHERE ctid IN (SELECT g.ctid FROM organization.`+removal.table+` g WHERE g.tenant_id=$1 AND g.organization_id=$2 AND `+live+` LIMIT $3 FOR UPDATE)`, string(tenant), string(org), budget)
 		if err != nil {
-			return false, storageError(ctx, err)
+			return false, false, storageError(ctx, err)
 		}
-		// A full batch may have taken the last row; the next call then finds
-		// none and acknowledges.
 		budget -= int(tag.RowsAffected())
 		if budget <= 0 {
-			return true, nil
+			return true, false, nil
 		}
 	}
-	return false, nil
+	if !unheld {
+		return false, false, nil
+	}
+	// A row updated concurrently between a batch's selection and its write
+	// moves and escapes the batch, so emptiness is checked, not inferred.
+	if len(installed) > 0 {
+		var left bool
+		// #nosec G202 -- every fragment is a constant from deletedGrantRemovals.
+		if err := tx.QueryRow(ctx, `SELECT `+strings.Join(installed, ` OR `), string(tenant), string(org)).Scan(&left); err != nil {
+			return false, false, storageError(ctx, err)
+		}
+		if left {
+			return true, false, nil
+		}
+	}
+	return false, true, nil
 }
 
 // acknowledgeOrganization seals and records the organization's own
@@ -691,8 +723,9 @@ func (s *DeletionClosureService) acknowledgeOrganization(ctx context.Context, tx
 
 // acknowledgeLocal seals and records a consumer this owner applies itself
 // inside tx. A non-nil apply runs under the consumer's manifest row lock
-// first; while it reports work remaining nothing is acknowledged.
-func (s *DeletionClosureService) acknowledgeLocal(ctx context.Context, tx pgx.Tx, consumer string, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64, key identity.LifecycleAcknowledgementEvidenceKey, now time.Time, apply func() (bool, error)) (bool, error) {
+// first; while it reports work remaining, or declines to seal, nothing is
+// acknowledged and its changes still commit.
+func (s *DeletionClosureService) acknowledgeLocal(ctx context.Context, tx pgx.Tx, consumer string, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64, key identity.LifecycleAcknowledgementEvidenceKey, now time.Time, apply func() (remaining, seal bool, err error)) (bool, error) {
 	// Concurrent reconcilers serialize on the frozen manifest row in a
 	// statement of its own; the read below then takes a fresh snapshot that
 	// sees an acknowledgement the other committed while this one waited.
@@ -733,8 +766,8 @@ WHERE d.tenant_id=$1 AND d.organization_id=$2 AND d.cascade_id=$3 AND d.generati
 		return false, err
 	}
 	if apply != nil {
-		remaining, err := apply()
-		if err != nil || remaining {
+		remaining, seal, err := apply()
+		if err != nil || remaining || !seal {
 			return remaining, err
 		}
 	}

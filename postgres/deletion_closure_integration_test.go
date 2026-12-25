@@ -652,22 +652,7 @@ func TestDeletionClosureAuthorizationRemovesBindingsInBatchesThenAcknowledges(t 
 		}
 	})
 	s := deletionClosureService(t, f, true)
-	for _, statement := range []string{
-		`INSERT INTO organization.team_identities(tenant_id,organization_id,team_id) VALUES($1,$2,'closure-team') ON CONFLICT DO NOTHING`,
-		`INSERT INTO organization.teams(tenant_id,organization_id,team_id,name,version) VALUES($1,$2,'closure-team','Private team',1)`,
-		`INSERT INTO organization.custom_roles(tenant_id,organization_id,role_id,name,version,state,statements) VALUES($1,$2,'closure-role','Private role',1,'active','[]')`,
-		`INSERT INTO organization.role_bindings(tenant_id,organization_id,role_id,user_id,version,organization_member_version,state) SELECT tenant_id,organization_id,'closure-role',user_id,1,1,'active' FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND role='member'`,
-		`INSERT INTO organization.team_role_bindings(tenant_id,organization_id,team_id,role_id,version,state) VALUES($1,$2,'closure-team','closure-role',1,'active')`,
-		`INSERT INTO organization.provider_role_sources(tenant_id,organization_id,provider_id,generation,mapping_version,active) VALUES($1,$2,'closure-provider',1,2,true)`,
-		`INSERT INTO organization.provider_role_grants(tenant_id,organization_id,user_id,provider_id,provider_generation,mapping_version,organization_member_version,flow_started_at,assertion_issued_at,role_ids) SELECT $1::text,$2::text,(SELECT min(user_id) FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND role='member'),'closure-provider',1,2,1,now(),now(),ARRAY['closure-role']`,
-		`INSERT INTO organization.directory_membership_grants(tenant_id,organization_id,user_id,member_version,provider_id,connection_id,resource_id,version,active) SELECT $1::text,$2::text,(SELECT min(user_id) FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND role='member'),1,'closure-provider','closure-connection','closure-resource',1,true`,
-		`INSERT INTO organization.directory_team_grants(tenant_id,organization_id,provider_id,connection_id,group_id,team_id,user_id,version,organization_member_version,active) SELECT $1::text,$2::text,'closure-provider','closure-connection','closure-group','closure-team',(SELECT min(user_id) FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND role='member'),1,1,true`,
-		`INSERT INTO organization.directory_team_role_grants(tenant_id,organization_id,user_id,provider_id,connection_id,group_id,team_id,member_resource_id,role_id,grant_version,binding_version,provider_version,mapping_version,connection_version) SELECT $1::text,$2::text,(SELECT min(user_id) FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND role='member'),'closure-provider','closure-connection','closure-group','closure-team','closure-resource','closure-role',1,1,1,2,1`,
-	} {
-		if _, err := f.pool.Raw().Exec(f.ctx, statement, d.tenant, string(metadataOrganization)); err != nil {
-			t.Fatal("seed organization data", statement, err)
-		}
-	}
+	seedDeletionGrants(t, f, d.tenant)
 	// live counts every grant the authorization consumer must remove, one
 	// table at a time.
 	live := func() []int {
@@ -706,9 +691,9 @@ func TestDeletionClosureAuthorizationRemovesBindingsInBatchesThenAcknowledges(t 
 	// Batches of two remove the grants in table order, each table keeping
 	// its row until the batch reaches it, and acknowledge nothing; the call
 	// that finds none acknowledges.
-	for _, want := range [][]int{{1, 1, 1, 1, 1, 1}, {0, 0, 1, 1, 1, 1}, {0, 0, 0, 0, 1, 1}, {0, 0, 0, 0, 0, 0}} {
+	for _, want := range [][]int{{1, 1, 2, 1, 1, 1}, {0, 0, 2, 1, 1, 1}, {0, 0, 0, 1, 1, 1}, {0, 0, 0, 0, 0, 1}} {
 		if want[0] == 1 {
-			if got := live(); !slices.Equal(got, []int{3, 1, 1, 1, 1, 1}) {
+			if got := live(); !slices.Equal(got, []int{3, 1, 2, 1, 1, 1}) {
 				t.Fatal("the seeded grants are wrong", got)
 			}
 			remaining, err := acknowledge(2)
@@ -722,8 +707,10 @@ func TestDeletionClosureAuthorizationRemovesBindingsInBatchesThenAcknowledges(t 
 			t.Fatal("a batch did not remove at most its limit in table order without acknowledging", remaining, got, want, acks, err)
 		}
 	}
-	if remaining, err := acknowledge(2); err != nil || remaining {
-		t.Fatal("the empty batch did not acknowledge", remaining, err)
+	// The last grant leaves the batch short, and the emptiness check then
+	// lets this call acknowledge.
+	if remaining, err := acknowledge(2); err != nil || remaining || !slices.Equal(live(), []int{0, 0, 0, 0, 0, 0}) {
+		t.Fatal("the final batch did not remove the last grant and acknowledge", remaining, err)
 	}
 	if settled, err := s.SettledConsumers(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation); err != nil || !slices.Contains(settled, "authorization") {
 		t.Fatal("authorization is not settled", settled, err)
@@ -783,4 +770,156 @@ func installDeletionGrantTables(t *testing.T, f *ownerFixture) {
 	if _, err = runner.Up(f.ctx); err != nil {
 		t.Fatal("deletion grant tables", err)
 	}
+}
+
+// seedDeletionGrants gives the organization one live row in every grant table
+// the authorization consumer removes, two custom roles and three role
+// bindings. Only closure-role grants anything (document.read on "one"); the
+// members' direct bindings hold the empty direct-role, so the provider and
+// directory grants are the only paths to that permission.
+func seedDeletionGrants(t *testing.T, f *ownerFixture, tenant string) {
+	t.Helper()
+	// The grants belong to the member the permission checks authenticate.
+	args := func(statement string) []any {
+		if strings.Contains(statement, "$3") {
+			return []any{tenant, string(metadataOrganization), transferUser("member")}
+		}
+		return []any{tenant, string(metadataOrganization)}
+	}
+	for _, statement := range []string{
+		`INSERT INTO organization.team_identities(tenant_id,organization_id,team_id) VALUES($1,$2,'closure-team') ON CONFLICT DO NOTHING`,
+		`INSERT INTO organization.teams(tenant_id,organization_id,team_id,name,version) VALUES($1,$2,'closure-team','Private team',1)`,
+		`INSERT INTO organization.custom_roles(tenant_id,organization_id,role_id,name,version,state,statements) VALUES($1,$2,'closure-role','Private role',1,'active','[{"PermissionID":"document-read","ResourceID":"one","Effect":1}]')`,
+		`INSERT INTO organization.custom_roles(tenant_id,organization_id,role_id,name,version,state,statements) VALUES($1,$2,'direct-role','Direct role',1,'active','[]')`,
+		`INSERT INTO organization.role_bindings(tenant_id,organization_id,role_id,user_id,version,organization_member_version,state) SELECT tenant_id,organization_id,'direct-role',user_id,1,1,'active' FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND role='member'`,
+		`INSERT INTO organization.team_role_bindings(tenant_id,organization_id,team_id,role_id,version,state) VALUES($1,$2,'closure-team','closure-role',1,'active')`,
+		`INSERT INTO organization.provider_role_sources(tenant_id,organization_id,provider_id,generation,mapping_version,active) VALUES($1,$2,'closure-provider',1,2,true)`,
+		`INSERT INTO organization.provider_role_grants(tenant_id,organization_id,user_id,provider_id,provider_generation,mapping_version,organization_member_version,flow_started_at,assertion_issued_at,role_ids) SELECT $1::text,$2::text,$3::text,'closure-provider',1,2,1,now(),now(),ARRAY['closure-role']`,
+		`INSERT INTO organization.directory_membership_grants(tenant_id,organization_id,user_id,member_version,provider_id,connection_id,resource_id,version,active) SELECT $1::text,$2::text,$3::text,1,'closure-provider','closure-connection','closure-resource',1,true`,
+		`INSERT INTO organization.directory_team_grants(tenant_id,organization_id,provider_id,connection_id,group_id,team_id,user_id,version,organization_member_version,active) SELECT $1::text,$2::text,'closure-provider','closure-connection','closure-group','closure-team',$3::text,1,1,true`,
+		`INSERT INTO organization.directory_team_role_grants(tenant_id,organization_id,user_id,provider_id,connection_id,group_id,team_id,member_resource_id,role_id,grant_version,binding_version,provider_version,mapping_version,connection_version) SELECT $1::text,$2::text,$3::text,'closure-provider','closure-connection','closure-group','closure-team','closure-resource','closure-role',1,1,1,2,1`,
+	} {
+		if _, err := f.pool.Raw().Exec(f.ctx, statement, args(statement)...); err != nil {
+			t.Fatal("seed organization data", statement, err)
+		}
+	}
+}
+
+func TestDeletionClosureAuthorizationOnlyRevokesUnderAHold(t *testing.T) {
+	for _, hold := range []string{"held", "unknown"} {
+		t.Run(hold, func(t *testing.T) { proveAuthorizationOnlyRevokes(t, hold) })
+	}
+}
+
+// proveAuthorizationOnlyRevokes places a hold, or forces the unknown state
+// no native flow reaches after admission, and checks the consumer keeps every
+// record it would otherwise erase and acknowledges nothing.
+func proveAuthorizationOnlyRevokes(t *testing.T, hold string) {
+	t.Helper()
+	f := deletionAdmissionFixture(t)
+	installDeletionGrantTables(t, f)
+	d, cascade := admittedDeletion(t, f, func(tenant string) {
+		for i, user := range []string{"member", "second", "outsider"} {
+			f.add(t, tenant, user, organization.RoleMember, uint64(i+1))
+		}
+		seedDeletionGrants(t, f, tenant)
+		// While the organization is active, each grant path alone allows.
+		for name, check := range grantPermissionChecks(t, f) {
+			if decision, err := check(tenant); err != nil || decision.Outcome != authorization.Allow {
+				t.Fatal("an active organization's grant did not allow", name, decision.Outcome, err)
+			}
+		}
+	})
+	s := deletionClosureService(t, f, true)
+	d.acknowledgeAll(t, s, cascade, "authorization")
+	if hold == "held" {
+		holds := organizationHoldNativeOwner(t, f, true)
+		if _, err := holds.Change(f.ctx, organizationHoldRequest(t, f.auth(d.tenant, organizationHoldPrivacyAdmin), readOrganizationHold(t, f, holds).Record, organization.OrganizationHoldPlace, "authorization-place"), "127.0.0.1"); err != nil {
+			t.Fatal("place the hold", err)
+		}
+	} else {
+		// The hold guard refuses a return to unknown; bypass it only to reach
+		// the state the consumer must still treat as held.
+		for _, statement := range []string{
+			`ALTER TABLE organization.organizations DISABLE TRIGGER organization_legal_hold_guard`,
+			`UPDATE organization.organizations SET deletion_legal_hold=NULL,deletion_legal_hold_version=NULL WHERE tenant_id=$1`,
+			`ALTER TABLE organization.organizations ENABLE TRIGGER organization_legal_hold_guard`,
+		} {
+			var args []any
+			if strings.Contains(statement, "$1") {
+				args = []any{d.tenant}
+			}
+			if _, err := f.pool.Raw().Exec(f.ctx, statement, args...); err != nil {
+				t.Fatal("force an unknown hold", err)
+			}
+		}
+	}
+	remaining, err := s.AcknowledgeAuthorization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, deletionEvidenceKey, 1000)
+	if err != nil || remaining {
+		t.Fatal("a held revocation did not finish", remaining, err)
+	}
+	var revoked, providerRoles, directoryTeam, acks int
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT (SELECT count(*)::int FROM organization.role_bindings WHERE tenant_id=$1 AND state='active')+(SELECT count(*)::int FROM organization.team_role_bindings WHERE tenant_id=$1 AND state='active')+(SELECT count(*)::int FROM organization.custom_roles WHERE tenant_id=$1 AND state='active')+(SELECT count(*)::int FROM organization.directory_membership_grants WHERE tenant_id=$1 AND active),
+ (SELECT count(*)::int FROM organization.provider_role_grants WHERE tenant_id=$1 AND cardinality(role_ids)>0),
+ (SELECT count(*)::int FROM organization.directory_team_role_grants WHERE tenant_id=$1),
+ (SELECT count(*)::int FROM organization.deletion_acknowledgements WHERE tenant_id=$1 AND consumer_id='authorization')`, d.tenant).Scan(&revoked, &providerRoles, &directoryTeam, &acks); err != nil {
+		t.Fatal(err)
+	}
+	if revoked != 0 || providerRoles != 1 || directoryTeam != 1 || acks != 0 {
+		t.Fatal("a hold did not keep the erasable grants or the consumer acknowledged", revoked, providerRoles, directoryTeam, acks)
+	}
+	// The surviving grants confer nothing: the archived organization refuses
+	// each grant path's permission check.
+	for name, check := range grantPermissionChecks(t, f) {
+		if decision, err := check(d.tenant); err == nil || decision.Outcome == authorization.Allow {
+			t.Fatal("a surviving grant still decides for the archived organization", name, decision.Outcome, err)
+		}
+	}
+	if hold == "held" {
+		if got, err := d.close(t, s, cascade); err != nil || got.Status != organization.CascadeArchivedHeld {
+			t.Fatal("a held deletion did not close archived-held", got.Status, err)
+		}
+	}
+}
+
+// grantPermissionChecks returns one document.read check per grant path the
+// authorization consumer keeps under a hold: provider role grants alone, and
+// directory team role grants alone, each through the organization service's
+// own permission decision for the member.
+func grantPermissionChecks(t *testing.T, f *ownerFixture) map[string]func(tenant string) (authorization.Decision, error) {
+	t.Helper()
+	plain, err := organizationpg.NewRepository(f.pool, organizationpg.Config{MaximumDuration: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := organizationpg.NewRepositoryWithProviderRoleGrants(f.pool, organizationpg.Config{MaximumDuration: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := plain.WithDirectoryTeamRoles(func(_ context.Context, claims []organizationpg.DirectoryTeamRoleSource) ([]bool, error) {
+		current := make([]bool, len(claims))
+		for i := range current {
+			current[i] = true
+		}
+		return current, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := map[string]func(string) (authorization.Decision, error){}
+	for name, repository := range map[string]*organizationpg.Repository{"provider": provider, "directory": directory} {
+		service, err := organization.NewService(f.sessions, repository, fixturePolicy{}, f.configuration.Core)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checks[name] = func(tenant string) (authorization.Decision, error) {
+			var version uint64
+			if err := f.pool.Raw().QueryRow(f.ctx, `SELECT version::bigint FROM organization.organizations WHERE tenant_id=$1 AND organization_id=$2`, tenant, string(metadataOrganization)).Scan(&version); err != nil {
+				t.Fatal(err)
+			}
+			return service.CheckPermission(f.ctx, organization.PermissionCheckRequest{Authentication: f.auth(tenant, "member"), OrganizationID: metadataOrganization, OrganizationVersion: version,
+				Action: "document.read", ResourceType: "document", ResourceID: "one", CorrelationID: "deletion-grant-permission"})
+		}
+	}
+	return checks
 }

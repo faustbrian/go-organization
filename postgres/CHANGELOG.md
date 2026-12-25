@@ -7,7 +7,9 @@
   organization's live grants (role and team role bindings, custom roles,
   provider role grants, directory membership and directory team role grants)
   and acknowledges applied once none remain, so closure waits for every grant
-  to be removed.
+  to be removed. Under a held or unknown legal hold it only revokes: provider
+  role grants and directory team role grants keep their records, which the
+  archived organization already denies, and nothing is acknowledged.
 
 - `DeletionClosureService.AcknowledgeOrganization` records the
   organization's acknowledgement once per cascade, serialized on the frozen
