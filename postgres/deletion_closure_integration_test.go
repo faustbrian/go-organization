@@ -221,6 +221,11 @@ func TestDeletionClosureOfAHeldOrganizationKeepsItArchived(t *testing.T) {
 		t.Fatal("archived-held erased data", state, name, active)
 	}
 	d.closureAudit(t, got, "archived-held")
+	// A closed archived-held cascade no longer takes the organization's own
+	// acknowledgement.
+	if err := s.AcknowledgeOrganization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, deletionEvidenceKey); !errors.Is(err, organization.ErrConflict) {
+		t.Fatal("an archived-held cascade took the organization's acknowledgement", err)
+	}
 }
 
 func TestDeletionClosureFencesAcknowledgementsAndAuthority(t *testing.T) {
@@ -266,6 +271,17 @@ func TestDeletionClosureOrganizationAcknowledgesItsOwnAuthority(t *testing.T) {
 	}
 	if err := s.AcknowledgeOrganization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, deletionEvidenceKey); err != nil {
 		t.Fatal("the organization did not acknowledge its own authority", err)
+	}
+	if acknowledged, err := s.SettledConsumers(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation); err != nil || !slices.Contains(acknowledged, "organization") || !slices.Contains(acknowledged, "audit") {
+		t.Fatal("the acknowledged consumers are not reported", acknowledged, err)
+	}
+	// A retried organization acknowledgement adds no row.
+	if err := s.AcknowledgeOrganization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, deletionEvidenceKey); err != nil {
+		t.Fatal("a repeated organization acknowledgement failed", err)
+	}
+	var rows int
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*)::int FROM organization.deletion_acknowledgements WHERE tenant_id=$1 AND consumer_id='organization'`, d.tenant).Scan(&rows); err != nil || rows != 1 {
+		t.Fatal("a repeated organization acknowledgement added a row", rows, err)
 	}
 	if got, err := d.close(t, s, cascade); err != nil || got.Status != organization.CascadeDeleted {
 		t.Fatal("closure after every acknowledgement failed", got.Status, err)
@@ -552,5 +568,74 @@ func TestDeletionClosureRefusesAFutureDatedAcknowledgement(t *testing.T) {
 	spec.OccurredAtMicroseconds = time.Now().Add(time.Hour).UnixMicro()
 	if err := d.acknowledgeSpec(t, s, spec); !errors.Is(err, organization.ErrInvalidInput) {
 		t.Fatal("a future-dated acknowledgement was recorded", err)
+	}
+}
+
+// Two reconcilers acknowledging the organization at once serialize on the
+// frozen manifest row: exactly one acknowledgement row results.
+func TestDeletionClosureOrganizationAcknowledgesOnceUnderConcurrency(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d, cascade := admittedDeletion(t, f, nil)
+	s := deletionClosureService(t, f, true)
+	holder, err := f.pool.Raw().Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.WithoutCancel(f.ctx)) }()
+	if _, err = holder.Exec(f.ctx, `SELECT 1 FROM organization.deletion_cascade_consumers WHERE tenant_id=$1 AND cascade_id=$2 AND consumer_id='organization' FOR UPDATE`, d.tenant, string(cascade.CascadeID)); err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			errs <- s.AcknowledgeOrganization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, deletionEvidenceKey)
+		}()
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting int
+		if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*)::int FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND pid<>pg_backend_pid()`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("both reconcilers did not wait on the manifest row", waiting)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err = holder.Commit(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal("a concurrent organization acknowledgement failed", err)
+		}
+	}
+	var rows int
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*)::int FROM organization.deletion_acknowledgements WHERE tenant_id=$1 AND consumer_id='organization'`, d.tenant).Scan(&rows); err != nil || rows != 1 {
+		t.Fatal("concurrent reconcilers recorded more than one organization acknowledgement", rows, err)
+	}
+}
+
+// An unsupported external delete is settled, waived or not: a reconciler
+// does not re-run that consumer and replace the digest a waiver binds.
+func TestDeletionClosureSettledConsumersIncludeUnsupportedExternalDeletes(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d, cascade := admittedDeletion(t, f, nil)
+	s := deletionClosureService(t, f, true)
+	if err := d.acknowledge(t, s, cascade, "scim", identity.LifecycleAcknowledgementLimited, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.acknowledge(t, s, cascade, "sso", identity.LifecycleAcknowledgementOutcomeUnknown, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.acknowledge(t, s, cascade, "audit", identity.LifecycleAcknowledgementLimited, 0); err != nil {
+		t.Fatal(err)
+	}
+	settled, err := s.SettledConsumers(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation)
+	if err != nil || !slices.Contains(settled, "scim") || slices.Contains(settled, "sso") || slices.Contains(settled, "audit") {
+		t.Fatal("an unsupported external delete is not settled, or an unknown outcome or a limited local consumer is", settled, err)
 	}
 }

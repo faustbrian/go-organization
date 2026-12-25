@@ -148,6 +148,43 @@ WHERE d.tenant_id=$1 AND d.organization_id=$2 AND d.cascade_id=$3 AND d.generati
 	return identity.LifecycleEventKernelLifecycleSHA256V1, event, nil
 }
 
+// SettledConsumers returns the frozen-manifest consumers of the pending
+// cascade whose latest acknowledgement at the frozen contract version is
+// settled: applied, not-applicable, or an external consumer's unsupported
+// external delete (limited, external-operation-unsupported), waived or
+// awaiting a waiver. A local consumer's limited acknowledgement is never
+// settled: it is re-run, since nothing can waive it. A
+// reconciler re-runs only the others, so a retry adds no acknowledgement rows
+// and never replaces the digest a waiver binds. It reads only.
+func (s *DeletionClosureService) SettledConsumers(ctx context.Context, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64) ([]string, error) {
+	if ctx == nil || s == nil || !scope(string(tenant)) || !scope(string(org)) || generation == 0 {
+		return nil, organization.ErrInvalidInput
+	}
+	rows, err := s.operations.source.participant.repository.pool.Raw().Query(ctx, `SELECT m.consumer_id FROM organization.deletion_cascade_consumers m
+JOIN LATERAL (SELECT contract_version,status,limitation_code FROM organization.deletion_acknowledgements x
+ WHERE x.tenant_id=m.tenant_id AND x.organization_id=m.organization_id AND x.cascade_id=m.cascade_id AND x.generation=m.generation AND x.consumer_id=m.consumer_id
+ ORDER BY x.occurred_at DESC,x.checkpoint DESC,x.acknowledged_at DESC LIMIT 1) a ON true
+WHERE m.tenant_id=$1 AND m.organization_id=$2 AND m.cascade_id=$3 AND m.generation=$4::numeric AND a.contract_version=m.contract_version
+ AND (a.status IN('applied','not-applicable') OR m.external AND a.status='limited' AND a.limitation_code='external-operation-unsupported')
+ORDER BY m.consumer_id`, string(tenant), string(org), string(cascade), strconv.FormatUint(generation, 10))
+	if err != nil {
+		return nil, storageError(ctx, err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			return nil, storageError(ctx, err)
+		}
+		out = append(out, id)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, storageError(ctx, err)
+	}
+	return out, nil
+}
+
 // DeletionCloseRequest selects one admitted cascade to terminalize.
 type DeletionCloseRequest struct {
 	TenantID       identity.TenantID
@@ -567,16 +604,37 @@ func (s *DeletionClosureService) AcknowledgeOrganization(ctx context.Context, te
 // acknowledgeOrganization seals and records the organization's own
 // acknowledgement inside tx.
 func (s *DeletionClosureService) acknowledgeOrganization(ctx context.Context, tx pgx.Tx, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64, key identity.LifecycleAcknowledgementEvidenceKey, now time.Time) error {
+	// Concurrent reconcilers serialize on the frozen manifest row in a
+	// statement of its own; the read below then takes a fresh snapshot that
+	// sees an acknowledgement the other committed while this one waited.
+	var locked int
+	err := tx.QueryRow(ctx, `SELECT 1 FROM organization.deletion_cascade_consumers WHERE tenant_id=$1 AND organization_id=$2 AND cascade_id=$3 AND generation=$4::numeric AND consumer_id='organization' FOR UPDATE`,
+		string(tenant), string(org), string(cascade), strconv.FormatUint(generation, 10)).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return organization.ErrConflict
+	}
+	if err != nil {
+		return storageError(ctx, err)
+	}
 	var version, event string
 	var contract int64
-	err := tx.QueryRow(ctx, `SELECT o.version::text,encode(b.canonical_sha256,'hex'),m.contract_version FROM organization.deletion_cascades d
+	var acknowledged bool
+	err = tx.QueryRow(ctx, `SELECT o.version::text,encode(b.canonical_sha256,'hex'),m.contract_version,
+ EXISTS(SELECT 1 FROM organization.deletion_acknowledgements a WHERE a.tenant_id=d.tenant_id AND a.organization_id=d.organization_id AND a.cascade_id=d.cascade_id AND a.generation=d.generation AND a.consumer_id='organization' AND a.status='applied' AND a.contract_version=m.contract_version)
+ FROM organization.deletion_cascades d
 JOIN organization.organizations o USING(tenant_id,organization_id)
 JOIN public.identity_outbox_bindings b ON b.tenant_id=d.tenant_id AND b.command_id=decode(translate(d.command_id,'-_','+/')||'==','base64') AND b.event_index=0
 JOIN organization.deletion_cascade_consumers m ON m.tenant_id=d.tenant_id AND m.cascade_id=d.cascade_id AND m.generation=d.generation AND m.consumer_id='organization'
-WHERE d.tenant_id=$1 AND d.organization_id=$2 AND d.cascade_id=$3 AND d.generation=$4::numeric AND d.status=5 AND o.state='archived'`,
-		string(tenant), string(org), string(cascade), strconv.FormatUint(generation, 10)).Scan(&version, &event, &contract)
+WHERE d.tenant_id=$1 AND d.organization_id=$2 AND d.cascade_id=$3 AND d.generation=$4::numeric AND d.status=5 AND o.state='archived'
+ AND NOT EXISTS(SELECT 1 FROM organization.deletion_closures c WHERE c.tenant_id=d.tenant_id AND c.organization_id=d.organization_id)`,
+		string(tenant), string(org), string(cascade), strconv.FormatUint(generation, 10)).Scan(&version, &event, &contract, &acknowledged)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return organization.ErrConflict
+	}
+	// The organization acknowledges once per cascade: a reconciler retrying
+	// while other consumers finish adds no row and no new digest.
+	if err == nil && acknowledged {
+		return nil
 	}
 	if err != nil {
 		return storageError(ctx, err)
