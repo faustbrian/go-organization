@@ -14,9 +14,12 @@ import (
 	"github.com/faustbrian/go-audit"
 	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
+	migrations "github.com/faustbrian/go-migrations/v3"
+	migrationpg "github.com/faustbrian/go-migrations/v3/postgres"
 	organization "github.com/faustbrian/go-organization"
 	organizationpg "github.com/faustbrian/go-organization/postgres"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 const deletionReconciler = "AAAAAAAAAAAAAAAAAAAACA"
@@ -637,5 +640,147 @@ func TestDeletionClosureSettledConsumersIncludeUnsupportedExternalDeletes(t *tes
 	settled, err := s.SettledConsumers(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation)
 	if err != nil || !slices.Contains(settled, "scim") || slices.Contains(settled, "sso") || slices.Contains(settled, "audit") {
 		t.Fatal("an unsupported external delete is not settled, or an unknown outcome or a limited local consumer is", settled, err)
+	}
+}
+
+func TestDeletionClosureAuthorizationRemovesBindingsInBatchesThenAcknowledges(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	installDeletionGrantTables(t, f)
+	d, cascade := admittedDeletion(t, f, func(tenant string) {
+		for i, user := range []string{"member", "second", "outsider"} {
+			f.add(t, tenant, user, organization.RoleMember, uint64(i+1))
+		}
+	})
+	s := deletionClosureService(t, f, true)
+	for _, statement := range []string{
+		`INSERT INTO organization.team_identities(tenant_id,organization_id,team_id) VALUES($1,$2,'closure-team') ON CONFLICT DO NOTHING`,
+		`INSERT INTO organization.teams(tenant_id,organization_id,team_id,name,version) VALUES($1,$2,'closure-team','Private team',1)`,
+		`INSERT INTO organization.custom_roles(tenant_id,organization_id,role_id,name,version,state,statements) VALUES($1,$2,'closure-role','Private role',1,'active','[]')`,
+		`INSERT INTO organization.role_bindings(tenant_id,organization_id,role_id,user_id,version,organization_member_version,state) SELECT tenant_id,organization_id,'closure-role',user_id,1,1,'active' FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND role='member'`,
+		`INSERT INTO organization.team_role_bindings(tenant_id,organization_id,team_id,role_id,version,state) VALUES($1,$2,'closure-team','closure-role',1,'active')`,
+		`INSERT INTO organization.provider_role_sources(tenant_id,organization_id,provider_id,generation,mapping_version,active) VALUES($1,$2,'closure-provider',1,2,true)`,
+		`INSERT INTO organization.provider_role_grants(tenant_id,organization_id,user_id,provider_id,provider_generation,mapping_version,organization_member_version,flow_started_at,assertion_issued_at,role_ids) SELECT $1::text,$2::text,(SELECT min(user_id) FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND role='member'),'closure-provider',1,2,1,now(),now(),ARRAY['closure-role']`,
+		`INSERT INTO organization.directory_membership_grants(tenant_id,organization_id,user_id,member_version,provider_id,connection_id,resource_id,version,active) SELECT $1::text,$2::text,(SELECT min(user_id) FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND role='member'),1,'closure-provider','closure-connection','closure-resource',1,true`,
+		`INSERT INTO organization.directory_team_grants(tenant_id,organization_id,provider_id,connection_id,group_id,team_id,user_id,version,organization_member_version,active) SELECT $1::text,$2::text,'closure-provider','closure-connection','closure-group','closure-team',(SELECT min(user_id) FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND role='member'),1,1,true`,
+		`INSERT INTO organization.directory_team_role_grants(tenant_id,organization_id,user_id,provider_id,connection_id,group_id,team_id,member_resource_id,role_id,grant_version,binding_version,provider_version,mapping_version,connection_version) SELECT $1::text,$2::text,(SELECT min(user_id) FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND role='member'),'closure-provider','closure-connection','closure-group','closure-team','closure-resource','closure-role',1,1,1,2,1`,
+	} {
+		if _, err := f.pool.Raw().Exec(f.ctx, statement, d.tenant, string(metadataOrganization)); err != nil {
+			t.Fatal("seed organization data", statement, err)
+		}
+	}
+	// live counts every grant the authorization consumer must remove, one
+	// table at a time.
+	live := func() []int {
+		t.Helper()
+		var roles, teamRoles, custom, provider, directory, directoryTeam int
+		if err := f.pool.Raw().QueryRow(f.ctx, `SELECT (SELECT count(*)::int FROM organization.role_bindings WHERE tenant_id=$1 AND state='active'),
+ (SELECT count(*)::int FROM organization.team_role_bindings WHERE tenant_id=$1 AND state='active'),
+ (SELECT count(*)::int FROM organization.custom_roles WHERE tenant_id=$1 AND state='active'),
+ (SELECT count(*)::int FROM organization.provider_role_grants WHERE tenant_id=$1 AND cardinality(role_ids)>0),
+ (SELECT count(*)::int FROM organization.directory_membership_grants WHERE tenant_id=$1 AND active),
+ (SELECT count(*)::int FROM organization.directory_team_role_grants WHERE tenant_id=$1)`, d.tenant).Scan(&roles, &teamRoles, &custom, &provider, &directory, &directoryTeam); err != nil {
+			t.Fatal(err)
+		}
+		return []int{roles, teamRoles, custom, provider, directory, directoryTeam}
+	}
+	active := func() (bindings, acks int) {
+		t.Helper()
+		if err := f.pool.Raw().QueryRow(f.ctx, `SELECT (SELECT count(*)::int FROM organization.role_bindings WHERE tenant_id=$1 AND state='active')+(SELECT count(*)::int FROM organization.team_role_bindings WHERE tenant_id=$1 AND state='active'),
+ (SELECT count(*)::int FROM organization.deletion_acknowledgements WHERE tenant_id=$1 AND consumer_id='authorization')`, d.tenant).Scan(&bindings, &acks); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	acknowledge := func(limit int) (bool, error) {
+		return s.AcknowledgeAuthorization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, deletionEvidenceKey, limit)
+	}
+	for _, limit := range []int{0, 1001} {
+		if _, err := acknowledge(limit); !errors.Is(err, organization.ErrInvalidInput) {
+			t.Fatal("an out-of-range batch limit was accepted", limit, err)
+		}
+	}
+	d.acknowledgeAll(t, s, cascade, "authorization")
+	if got, err := d.close(t, s, cascade); err != nil || got.Status != organization.CascadeDeletionPending {
+		t.Fatal("closed before authorization acknowledged", got.Status, err)
+	}
+	// Batches of two remove the grants in table order, each table keeping
+	// its row until the batch reaches it, and acknowledge nothing; the call
+	// that finds none acknowledges.
+	for _, want := range [][]int{{1, 1, 1, 1, 1, 1}, {0, 0, 1, 1, 1, 1}, {0, 0, 0, 0, 1, 1}, {0, 0, 0, 0, 0, 0}} {
+		if want[0] == 1 {
+			if got := live(); !slices.Equal(got, []int{3, 1, 1, 1, 1, 1}) {
+				t.Fatal("the seeded grants are wrong", got)
+			}
+			remaining, err := acknowledge(2)
+			if got := live(); err != nil || !remaining || !slices.Equal(got, want) {
+				t.Fatal("the first batch did not remove two role bindings", remaining, got, err)
+			}
+			continue
+		}
+		remaining, err := acknowledge(2)
+		if got, acks := live(), func() int { _, n := active(); return n }(); err != nil || !remaining || !slices.Equal(got, want) || acks != 0 {
+			t.Fatal("a batch did not remove at most its limit in table order without acknowledging", remaining, got, want, acks, err)
+		}
+	}
+	if remaining, err := acknowledge(2); err != nil || remaining {
+		t.Fatal("the empty batch did not acknowledge", remaining, err)
+	}
+	if settled, err := s.SettledConsumers(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation); err != nil || !slices.Contains(settled, "authorization") {
+		t.Fatal("authorization is not settled", settled, err)
+	}
+	if remaining, err := acknowledge(2); err != nil || remaining {
+		t.Fatal("a repeated acknowledgement failed", remaining, err)
+	}
+	if _, acks := active(); acks != 1 {
+		t.Fatal("a repeated acknowledgement added a row", acks)
+	}
+	if got, err := d.close(t, s, cascade); err != nil || got.Status != organization.CascadeDeleted {
+		t.Fatal("closure after the authorization acknowledgement failed", got.Status, err)
+	}
+	if _, err := acknowledge(2); !errors.Is(err, organization.ErrConflict) {
+		t.Fatal("authorization acknowledged after closure", err)
+	}
+}
+
+// installDeletionGrantTables adds the provider and directory grant tables the
+// authorization consumer removes, which the lifecycle fixture leaves out.
+func installDeletionGrantTables(t *testing.T, f *ownerFixture) {
+	t.Helper()
+	var steps []migrations.Migration
+	for _, source := range []migrations.Source{
+		organizationpg.ProviderRoleGrantMigrationSource{Version: 1},
+		organizationpg.ProviderRoleSourceProjectionMigrationSource{Version: 2},
+		organizationpg.ProviderRoleSourceDeletionMigrationSource{Version: 3, ValidationVersion: 4},
+		organizationpg.SSOProviderDeletionRoleRetirementMigrationSource{Version: 5, ValidationVersion: 6, IndexVersion: 7},
+		organizationpg.DirectoryMembershipMigrationSource{Version: 8},
+		organizationpg.DirectoryTeamGrantMigrationSource{Version: 9},
+		organizationpg.DirectoryTeamRoleMigrationSource{Version: 10},
+	} {
+		loaded, err := source.Load(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		steps = append(steps, loaded...)
+	}
+	config, err := pgx.ParseConfig(f.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Database = f.database
+	db := stdlib.OpenDB(*config)
+	defer db.Close()
+	backend, err := migrationpg.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backend, err = backend.ForNamespace("organization_deletion_grants"); err != nil {
+		t.Fatal(err)
+	}
+	runner, err := migrations.NewRunner(migrationList(steps), backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = runner.Up(f.ctx); err != nil {
+		t.Fatal("deletion grant tables", err)
 	}
 }

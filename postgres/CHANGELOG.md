@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add `DeletionClosureService.AcknowledgeAuthorization`, the authorization
+  deletion consumer. Each call removes up to its limit of the deleted
+  organization's live grants (role and team role bindings, custom roles,
+  provider role grants, directory membership and directory team role grants)
+  and acknowledges applied once none remain, so closure waits for every grant
+  to be removed.
+
 - `DeletionClosureService.AcknowledgeOrganization` records the
   organization's acknowledgement once per cascade, serialized on the frozen
   manifest row, and refuses a closed cascade. `SettledConsumers` lists the

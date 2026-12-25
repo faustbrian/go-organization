@@ -601,53 +601,148 @@ func (s *DeletionClosureService) AcknowledgeOrganization(ctx context.Context, te
 	return nil
 }
 
+// AcknowledgeAuthorization applies the authorization consumer: it removes up
+// to limit (1..1000) live grants of the deleted organization per call (role
+// and team role bindings, custom roles, provider role grants, directory
+// membership and directory team role grants) and acknowledges applied once
+// none remain. Archive already denies their authority; removal makes the
+// denial explicit before closure and is permitted under a legal hold, as the
+// grants' own revocations are. It reports whether grants may remain, in which
+// case the caller calls again.
+func (s *DeletionClosureService) AcknowledgeAuthorization(ctx context.Context, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64, key identity.LifecycleAcknowledgementEvidenceKey, limit int) (remaining bool, err error) {
+	if ctx == nil || s == nil || !scope(string(tenant)) || !scope(string(org)) || generation == 0 || limit < 1 || limit > 1000 {
+		return false, organization.ErrInvalidInput
+	}
+	core := s.operations.source.config.Core
+	bounded, cancel := context.WithTimeout(ctx, core.MaximumDuration)
+	defer cancel()
+	var refused error
+	err = pgx.BeginFunc(bounded, s.operations.source.participant.repository.pool.Raw(), func(tx pgx.Tx) error {
+		remaining, refused = s.acknowledgeLocal(bounded, tx, "authorization", tenant, org, cascade, generation, key, core.Clock.Now(), func() (bool, error) {
+			return removeDeletedGrants(bounded, tx, tenant, org, limit)
+		})
+		return refused
+	})
+	if refused != nil {
+		return false, refused
+	}
+	if err != nil {
+		return false, storageError(bounded, err)
+	}
+	return remaining, nil
+}
+
+// deletedGrantRemovals lists, in dependency order, how the authorization
+// consumer removes each kind of grant of an archived organization: role and
+// team role bindings and custom roles change state, provider role grants lose
+// their roles, directory membership grants deactivate, and directory team
+// role grants are deleted as their native revocation deletes them. Each entry
+// is a table name and the statement over the ctids its batch selected.
+var deletedGrantRemovals = []struct{ table, live, remove string }{
+	{"role_bindings", `state='active'`, `UPDATE organization.role_bindings SET state='removed'`},
+	{"team_role_bindings", `state='active'`, `UPDATE organization.team_role_bindings SET state='removed'`},
+	{"custom_roles", `state='active'`, `UPDATE organization.custom_roles SET state='deleted'`},
+	// A grant of a deleted provider is retired by the sso consumer and kept
+	// as immutable history; it confers nothing and is left to that owner.
+	{"provider_role_grants", `cardinality(role_ids)>0 AND NOT EXISTS(SELECT 1 FROM organization.provider_role_sources s WHERE s.tenant_id=g.tenant_id AND s.organization_id=g.organization_id AND s.provider_id=g.provider_id AND s.deletion_cascade_id IS NOT NULL)`, `UPDATE organization.provider_role_grants SET role_ids='{}'`},
+	{"directory_membership_grants", `active`, `UPDATE organization.directory_membership_grants SET active=false,version=version+1`},
+	{"directory_team_role_grants", `true`, `DELETE FROM organization.directory_team_role_grants`},
+}
+
+// removeDeletedGrants removes at most limit live grants of an archived
+// organization and reports whether any may remain. A table whose module is
+// not installed holds none.
+func removeDeletedGrants(ctx context.Context, tx pgx.Tx, tenant identity.TenantID, org organization.ID, limit int) (bool, error) {
+	budget := limit
+	for _, removal := range deletedGrantRemovals {
+		var present, retirement bool
+		if err := tx.QueryRow(ctx, `SELECT to_regclass('organization.'||$1) IS NOT NULL,
+ EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('organization.provider_role_sources') AND attname='deletion_cascade_id' AND NOT attisdropped)`, removal.table).Scan(&present, &retirement); err != nil {
+			return false, storageError(ctx, err)
+		}
+		if !present {
+			continue
+		}
+		live := removal.live
+		if removal.table == "provider_role_grants" && !retirement {
+			live = `cardinality(role_ids)>0`
+		}
+		// #nosec G202 -- every fragment is a constant from deletedGrantRemovals.
+		tag, err := tx.Exec(ctx, removal.remove+` WHERE ctid IN (SELECT g.ctid FROM organization.`+removal.table+` g WHERE g.tenant_id=$1 AND g.organization_id=$2 AND `+live+` LIMIT $3 FOR UPDATE)`, string(tenant), string(org), budget)
+		if err != nil {
+			return false, storageError(ctx, err)
+		}
+		// A full batch may have taken the last row; the next call then finds
+		// none and acknowledges.
+		budget -= int(tag.RowsAffected())
+		if budget <= 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // acknowledgeOrganization seals and records the organization's own
 // acknowledgement inside tx.
 func (s *DeletionClosureService) acknowledgeOrganization(ctx context.Context, tx pgx.Tx, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64, key identity.LifecycleAcknowledgementEvidenceKey, now time.Time) error {
+	_, err := s.acknowledgeLocal(ctx, tx, "organization", tenant, org, cascade, generation, key, now, nil)
+	return err
+}
+
+// acknowledgeLocal seals and records a consumer this owner applies itself
+// inside tx. A non-nil apply runs under the consumer's manifest row lock
+// first; while it reports work remaining nothing is acknowledged.
+func (s *DeletionClosureService) acknowledgeLocal(ctx context.Context, tx pgx.Tx, consumer string, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64, key identity.LifecycleAcknowledgementEvidenceKey, now time.Time, apply func() (bool, error)) (bool, error) {
 	// Concurrent reconcilers serialize on the frozen manifest row in a
 	// statement of its own; the read below then takes a fresh snapshot that
 	// sees an acknowledgement the other committed while this one waited.
 	var locked int
-	err := tx.QueryRow(ctx, `SELECT 1 FROM organization.deletion_cascade_consumers WHERE tenant_id=$1 AND organization_id=$2 AND cascade_id=$3 AND generation=$4::numeric AND consumer_id='organization' FOR UPDATE`,
-		string(tenant), string(org), string(cascade), strconv.FormatUint(generation, 10)).Scan(&locked)
+	err := tx.QueryRow(ctx, `SELECT 1 FROM organization.deletion_cascade_consumers WHERE tenant_id=$1 AND organization_id=$2 AND cascade_id=$3 AND generation=$4::numeric AND consumer_id=$5 FOR UPDATE`,
+		string(tenant), string(org), string(cascade), strconv.FormatUint(generation, 10), consumer).Scan(&locked)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return organization.ErrConflict
+		return false, organization.ErrConflict
 	}
 	if err != nil {
-		return storageError(ctx, err)
+		return false, storageError(ctx, err)
 	}
 	var version, event string
 	var contract int64
 	var acknowledged bool
 	err = tx.QueryRow(ctx, `SELECT o.version::text,encode(b.canonical_sha256,'hex'),m.contract_version,
- EXISTS(SELECT 1 FROM organization.deletion_acknowledgements a WHERE a.tenant_id=d.tenant_id AND a.organization_id=d.organization_id AND a.cascade_id=d.cascade_id AND a.generation=d.generation AND a.consumer_id='organization' AND a.status='applied' AND a.contract_version=m.contract_version)
+ EXISTS(SELECT 1 FROM organization.deletion_acknowledgements a WHERE a.tenant_id=d.tenant_id AND a.organization_id=d.organization_id AND a.cascade_id=d.cascade_id AND a.generation=d.generation AND a.consumer_id=$5 AND a.status='applied' AND a.contract_version=m.contract_version)
  FROM organization.deletion_cascades d
 JOIN organization.organizations o USING(tenant_id,organization_id)
 JOIN public.identity_outbox_bindings b ON b.tenant_id=d.tenant_id AND b.command_id=decode(translate(d.command_id,'-_','+/')||'==','base64') AND b.event_index=0
-JOIN organization.deletion_cascade_consumers m ON m.tenant_id=d.tenant_id AND m.cascade_id=d.cascade_id AND m.generation=d.generation AND m.consumer_id='organization'
+JOIN organization.deletion_cascade_consumers m ON m.tenant_id=d.tenant_id AND m.cascade_id=d.cascade_id AND m.generation=d.generation AND m.consumer_id=$5
 WHERE d.tenant_id=$1 AND d.organization_id=$2 AND d.cascade_id=$3 AND d.generation=$4::numeric AND d.status=5 AND o.state='archived'
  AND NOT EXISTS(SELECT 1 FROM organization.deletion_closures c WHERE c.tenant_id=d.tenant_id AND c.organization_id=d.organization_id)`,
-		string(tenant), string(org), string(cascade), strconv.FormatUint(generation, 10)).Scan(&version, &event, &contract, &acknowledged)
+		string(tenant), string(org), string(cascade), strconv.FormatUint(generation, 10), consumer).Scan(&version, &event, &contract, &acknowledged)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return organization.ErrConflict
+		return false, organization.ErrConflict
 	}
-	// The organization acknowledges once per cascade: a reconciler retrying
-	// while other consumers finish adds no row and no new digest.
+	// A consumer acknowledges once per cascade: a reconciler retrying while
+	// other consumers finish adds no row and no new digest.
 	if err == nil && acknowledged {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return storageError(ctx, err)
+		return false, storageError(ctx, err)
 	}
 	n, err := positive(version)
 	if err != nil {
-		return err
+		return false, err
 	}
-	ack, err := identity.SealLifecycleAcknowledgementV1(identity.LifecycleAcknowledgementSpecV1{CascadeID: identity.CascadeID(cascade), Generation: generation, ConsumerID: "organization", ContractVersion: uint32(contract), EventProfile: identity.LifecycleEventKernelLifecycleSHA256V1, EventID: event, EventSchemaMajor: 1, CheckpointVersion: n, MutationVersion: n, Status: identity.LifecycleAcknowledgementApplied, OccurredAtMicroseconds: now.UnixMicro()}, key)
+	if apply != nil {
+		remaining, err := apply()
+		if err != nil || remaining {
+			return remaining, err
+		}
+	}
+	ack, err := identity.SealLifecycleAcknowledgementV1(identity.LifecycleAcknowledgementSpecV1{CascadeID: identity.CascadeID(cascade), Generation: generation, ConsumerID: consumer, ContractVersion: uint32(contract), EventProfile: identity.LifecycleEventKernelLifecycleSHA256V1, EventID: event, EventSchemaMajor: 1, CheckpointVersion: n, MutationVersion: n, Status: identity.LifecycleAcknowledgementApplied, OccurredAtMicroseconds: now.UnixMicro()}, key)
 	if err != nil {
-		return organization.ErrInvalidInput
+		return false, organization.ErrInvalidInput
 	}
-	return s.Acknowledge(ctx, tx, tenant, org, ack)
+	return false, s.Acknowledge(ctx, tx, tenant, org, ack)
 }
 
 // deletionClosureField is the closure command's outcome field. The kernel
