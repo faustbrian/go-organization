@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `DeletionClosureService.AcknowledgeOrganization` records the
+  organization's acknowledgement once per cascade, serialized on the frozen
+  manifest row, and refuses a closed cascade. `SettledConsumers` lists the
+  frozen-manifest consumers a reconciler must not re-run: applied,
+  not-applicable, or an external consumer's unsupported delete.
+
 - Add `DeletionWaiverService.Waive`, the privacy administrator's audited
   waiver command. It records the waiver in `organization.deletion_waivers`,
   advances the organization version, carries `deletion.waiver_consumer` and
