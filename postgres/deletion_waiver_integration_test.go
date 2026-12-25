@@ -5,6 +5,8 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/faustbrian/go-audit"
@@ -14,36 +16,62 @@ import (
 	organizationpg "github.com/faustbrian/go-organization/postgres"
 )
 
-// deletionWaiverPolicy allows the privacy administrator its legal-hold read
-// (recovery admission) and, when waive is set, organization.deletion-waiver.
+// deletionWaiverPolicy allows the privacy administrator the waiver statement:
+// when waive is set, both phases; when only recover is set, disclosure of an
+// earlier waiver alone. phases, when set, records every waiver decision's
+// phase attribute.
 type deletionWaiverPolicy struct {
-	tenant, actor string
-	waive         bool
+	tenant, actor  string
+	waive, recover bool
+	phases         *phaseRecorder
+}
+
+// phaseRecorder collects waiver decision phases safely across goroutines.
+type phaseRecorder struct {
+	mu     sync.Mutex
+	phases []string
+}
+
+func (r *phaseRecorder) add(phase string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.phases = append(r.phases, phase)
+}
+
+func (r *phaseRecorder) all() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.phases)
 }
 
 func (p deletionWaiverPolicy) Decide(ctx context.Context, c authorization.DecisionContext) (authorization.Decision, error) {
 	if err := ctx.Err(); err != nil {
 		return authorization.Decision{}, err
 	}
-	outcome := authorization.Deny
-	if c.Request.Resource.Type == organization.DeletionWaiverResource {
-		phase, _ := c.Request.Resource.Attributes["organization.deletion.waiver-phase"].String()
-		waiverPhases = append(waiverPhases, phase)
+	phase, _ := c.Request.Resource.Attributes["organization.deletion.waiver-phase"].String()
+	if c.Request.Resource.Type == organization.DeletionWaiverResource && p.phases != nil {
+		p.phases.add(phase)
 	}
+	granted := p.waive || p.recover && phase == "recover"
+	outcome := authorization.Deny
 	if string(c.Request.Tenant) == p.tenant && string(c.Request.Subject.ID) == p.actor && c.Request.Subject.Kind == authorization.SubjectUser && c.Request.Action == authorization.Action(organization.Update) &&
-		(c.Request.Resource.Type == "organization.legal-hold" || p.waive && c.Request.Resource.Type == organization.DeletionWaiverResource) {
+		(c.Request.Resource.Type == "organization.legal-hold" || granted && c.Request.Resource.Type == organization.DeletionWaiverResource) {
 		outcome = authorization.Allow
 	}
 	return authorization.Decision{Outcome: outcome, Revision: authorization.Revision(1)}, nil
 }
 
-// waiverPhases records the phase attribute of every waiver decision.
-var waiverPhases []string
-
 func deletionWaiverOwner(t *testing.T, f *ownerFixture, waive bool) *organizationpg.DeletionWaiverService {
 	t.Helper()
+	return deletionWaiverOwnerWithPolicy(t, f, func(p *deletionWaiverPolicy) { p.waive = waive })
+}
+
+func deletionWaiverOwnerWithPolicy(t *testing.T, f *ownerFixture, configure func(*deletionWaiverPolicy)) *organizationpg.DeletionWaiverService {
+	t.Helper()
 	tenant, actor := transferTenants["org-test-basic"], transferUser(organizationHoldPrivacyAdmin)
-	s, err := organizationpg.NewDeletionWaiverService(slugNativeOperationService(t, f.service), organization.OrganizationHoldConfig{Profile: organization.OrganizationHoldProfile{Version: 1, TenantID: identity.TenantID(tenant), ActorID: identity.UserID(actor), AuthorityID: "selected-legal-operator", PolicyVersion: 1}, Authorization: deletionWaiverPolicy{tenant: tenant, actor: actor, waive: waive}})
+	policy := deletionWaiverPolicy{tenant: tenant, actor: actor}
+	configure(&policy)
+	s, err := organizationpg.NewDeletionWaiverService(slugNativeOperationService(t, f.service), organization.OrganizationHoldConfig{Profile: organization.OrganizationHoldProfile{Version: 1, TenantID: identity.TenantID(tenant), ActorID: identity.UserID(actor), AuthorityID: "selected-legal-operator", PolicyVersion: 1}, Authorization: policy})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,23 +206,41 @@ func TestDeletionWaiverAdmissionDoesNotWidenAuthority(t *testing.T) {
 	foreignOrganization := base
 	foreignOrganization.Authentication = d.f.auth(d.tenant, organizationHoldPrivacyAdmin)
 	foreignOrganization.OrganizationID = "foreign-organization"
-	if _, err := waivers.Waive(f.ctx, foreignOrganization, "127.0.0.1"); err == nil {
-		t.Fatal("a waiver of a foreign organization was admitted")
+	if _, err := waivers.Waive(f.ctx, foreignOrganization, "127.0.0.1"); !errors.Is(err, organization.ErrForbidden) {
+		t.Fatal("a waiver of a foreign organization was not refused", err)
 	}
 	var recorded int
 	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*)::int FROM organization.deletion_waivers`).Scan(&recorded); err != nil || recorded != 0 {
 		t.Fatal("a refused waiver was recorded", recorded, err)
 	}
-	waiverPhases = nil
-	got, err := d.waiveAs(t, waivers, organizationHoldPrivacyAdmin, cascade, "scim", limited, "phases")
+	recorder := &phaseRecorder{}
+	phased := deletionWaiverOwnerWithPolicy(t, f, func(p *deletionWaiverPolicy) { p.waive, p.phases = true, recorder })
+	got, err := d.waiveAs(t, phased, organizationHoldPrivacyAdmin, cascade, "scim", limited, "phases")
 	if err != nil || got.Receipt.Outcome != identity.CommitOutcomeCommitted {
 		t.Fatal("the waiver failed", err)
 	}
-	if _, err := d.waiveAs(t, waivers, organizationHoldPrivacyAdmin, cascade, "scim", limited, "phases"); err != nil {
+	// A policy that grants disclosure alone cannot make a new waiver, but
+	// still lets the committed one replay.
+	if err := d.acknowledge(t, closer, cascade, "sso", identity.LifecycleAcknowledgementLimited, 0); err != nil {
+		t.Fatal(err)
+	}
+	recoverOnly := deletionWaiverOwnerWithPolicy(t, f, func(p *deletionWaiverPolicy) { p.recover = true })
+	if _, err := d.waiveAs(t, recoverOnly, organizationHoldPrivacyAdmin, cascade, "sso", d.latestAcknowledgement(t, cascade, "sso"), "recover-only-new"); !errors.Is(err, organization.ErrForbidden) {
+		t.Fatal("a recover-only policy made a new waiver", err)
+	}
+	var ssoWaivers int
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*)::int FROM organization.deletion_waivers WHERE consumer_id='sso'`).Scan(&ssoWaivers); err != nil || ssoWaivers != 0 {
+		t.Fatal("a refused recover-only waiver was recorded", ssoWaivers, err)
+	}
+	replayed, err := d.waiveAs(t, recoverOnly, organizationHoldPrivacyAdmin, cascade, "scim", limited, "phases")
+	if err != nil || replayed.Receipt.Binding.CommandID != got.Receipt.Binding.CommandID {
+		t.Fatal("a recover-only policy did not replay the committed waiver", err)
+	}
+	if _, err := d.waiveAs(t, phased, organizationHoldPrivacyAdmin, cascade, "scim", limited, "phases"); err != nil {
 		t.Fatal("the replay failed", err)
 	}
 	waived, recovered := 0, 0
-	for _, phase := range waiverPhases {
+	for _, phase := range recorder.all() {
 		switch phase {
 		case "waive":
 			waived++

@@ -602,9 +602,14 @@ func deletionClosureName(status organization.LifecycleCascadeStatus) string {
 		return "deleted"
 	case organization.CascadeCompletedLocalWithExternalLimitation:
 		return "completed-local-with-external-limitation"
-	default:
+	case organization.CascadeArchivedHeld:
 		return "archived-held"
+	case organization.CascadeArchivePending, organization.CascadeArchived, organization.CascadeRestorePending, organization.CascadeActive, organization.CascadeDeletionPending, organization.CascadeUnknown:
+		// No closure carries these; an empty outcome fails the command's
+		// required SafeID audit field.
+		return ""
 	}
+	return ""
 }
 
 // deletedClosure reports whether a closure status erases the organization:
