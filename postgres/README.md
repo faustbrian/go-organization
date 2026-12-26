@@ -1681,7 +1681,10 @@ and the original resend command's delivery effect on the existing domain effect
 record. Pending `Version == IssuedVersion`; a durable terminal transition is
 one version later. Natural expiry still projects the pending issued version
 without writing. Older binaries fail closed on later pending versions; do not
-use them to accept a resent invitation.
+use them to accept a resent invitation. Then install
+`InvitationDeliveryIndexMigrationSource` with a native runner, outside any
+transaction, before composing the organization deletion delivery consumer,
+which refuses construction without its valid index.
 
 `PrepareResend` requires a current genuine owner/administrator, exact pending
 invitation and organization versions, and the original current verified email
