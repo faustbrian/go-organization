@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `DeletionClosureConfig.Audit` applies the frozen audit consumer inside the
+  closure Work: once every other consumer has settled, an unheld Close hands
+  the cascade's admission event, the audit contract version and the kept
+  admission binding (`DeletionAdmissionBindingMigrationSource`) to the audit
+  check before any closing write, then records its acknowledgement with the
+  closure. A refusal aborts the closure. Without an audit check, or for a
+  deletion admitted before the binding table, the deletion stays pending.
+
 - Add `DeletionClosureService.AcknowledgeAuthorization`, the authorization
   deletion consumer. Each call removes up to its limit of the deleted
   organization's live grants (role and team role bindings, custom roles,

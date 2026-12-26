@@ -14,6 +14,7 @@ import (
 	"github.com/faustbrian/go-audit"
 	"github.com/faustbrian/go-authorization/v3"
 	identity "github.com/faustbrian/go-identity"
+	kernel "github.com/faustbrian/go-identity/postgres"
 	migrations "github.com/faustbrian/go-migrations/v3"
 	migrationpg "github.com/faustbrian/go-migrations/v3/postgres"
 	organization "github.com/faustbrian/go-organization"
@@ -941,5 +942,150 @@ func TestDeletionAdmissionKeepsItsCommandBinding(t *testing.T) {
 	}
 	if _, err := f.pool.Raw().Exec(f.ctx, `UPDATE organization.deletion_admission_bindings SET binding=binding WHERE tenant_id=$1`, d.tenant); err == nil || !strings.Contains(err.Error(), "append-only") {
 		t.Fatal("a kept admission binding was changed", err)
+	}
+}
+
+// deletionAuditPort is a stand-in audit consumer: it records what the
+// closure proved and seals an applied acknowledgement, or refuses.
+type deletionAuditPort struct {
+	refuse bool
+	calls  []organizationpg.DeletionAuditInput
+}
+
+func (p *deletionAuditPort) acknowledge(ctx context.Context, w kernel.Work, _ kernel.FeatureExecutionContributor, _ identity.Command, in organizationpg.DeletionAuditInput) (identity.LifecycleAcknowledgementV1, error) {
+	p.calls = append(p.calls, in)
+	if p.refuse {
+		return identity.LifecycleAcknowledgementV1{}, identity.UnavailableError{}
+	}
+	now, err := w.DatabaseTime(ctx)
+	if err != nil {
+		return identity.LifecycleAcknowledgementV1{}, err
+	}
+	return identity.SealLifecycleAcknowledgementV1(identity.LifecycleAcknowledgementSpecV1{CascadeID: identity.CascadeID(in.CascadeID), Generation: in.Generation, ConsumerID: "audit", ContractVersion: in.ContractVersion,
+		EventProfile: identity.LifecycleEventKernelLifecycleSHA256V1, EventID: in.EventID, EventSchemaMajor: 1, CheckpointVersion: 1, MutationVersion: 1,
+		Status: identity.LifecycleAcknowledgementApplied, OccurredAtMicroseconds: now.UnixMicro()}, deletionEvidenceKey)
+}
+
+func TestDeletionClosureAppliesTheAuditConsumerInItsWork(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d, cascade := admittedDeletion(t, f, nil)
+	port := &deletionAuditPort{refuse: true}
+	s, err := organizationpg.NewDeletionClosureService(slugNativeOperationService(t, f.service), organizationpg.DeletionClosureConfig{ActorID: deletionReconciler, Authorization: deletionClosePolicy{allow: true}, Audit: port.acknowledge})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := func() (org string, closures, audits int) {
+		t.Helper()
+		if err := f.pool.Raw().QueryRow(f.ctx, `SELECT (SELECT state FROM organization.organizations WHERE tenant_id=$1),(SELECT count(*)::int FROM organization.deletion_closures WHERE tenant_id=$1),(SELECT count(*)::int FROM organization.deletion_acknowledgements WHERE tenant_id=$1 AND consumer_id='audit')`, d.tenant).Scan(&org, &closures, &audits); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	d.acknowledgeAll(t, s, cascade, "audit")
+	// A refused receipt aborts the closure: nothing is half-closed.
+	if _, err := d.close(t, s, cascade); err == nil {
+		t.Fatal("a refused audit receipt closed the deletion")
+	}
+	if org, closures, audits := state(); org != "archived" || closures != 0 || audits != 0 || len(port.calls) != 1 {
+		t.Fatal("a refused audit receipt changed the deletion", org, closures, audits, len(port.calls))
+	}
+	var event, command string
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT encode(o.canonical_sha256,'hex'),d.command_id FROM organization.deletion_cascades d JOIN public.identity_outbox_bindings o ON o.tenant_id=d.tenant_id AND o.command_id=decode(translate(d.command_id,'-_','+/')||'==','base64') AND o.event_index=0 WHERE d.tenant_id=$1`, d.tenant).Scan(&event, &command); err != nil {
+		t.Fatal(err)
+	}
+	in := port.calls[0]
+	if in.OrganizationID != metadataOrganization || in.CascadeID != cascade.CascadeID || in.Generation != cascade.Generation || in.EventID != event || in.ContractVersion != 1 ||
+		in.Admission.CommandID != identity.CommandID(command) || in.Admission.ActorID != identity.ActorID(transferUser("owner")) {
+		t.Fatal("the closure handed audit the wrong cascade facts", in)
+	}
+	port.refuse = false
+	got, err := d.close(t, s, cascade)
+	if err != nil || got.Status != organization.CascadeDeleted {
+		t.Fatal("the closure did not apply audit and delete", got.Status, err)
+	}
+	if org, closures, audits := state(); org != "deleted" || closures != 1 || audits != 1 {
+		t.Fatal("the audit acknowledgement did not commit with the closure", org, closures, audits)
+	}
+	// Closing again reports the closure and asks audit nothing.
+	if again, err := d.close(t, s, cascade); err != nil || again.Status != organization.CascadeDeleted || len(port.calls) != 2 {
+		t.Fatal("a repeated close re-ran audit", again.Status, err, len(port.calls))
+	}
+}
+
+func TestDeletionClosureAuditWaitsForTheOtherConsumersAndSkipsAHold(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d, cascade := admittedDeletion(t, f, nil)
+	port := &deletionAuditPort{}
+	s, err := organizationpg.NewDeletionClosureService(slugNativeOperationService(t, f.service), organizationpg.DeletionClosureConfig{ActorID: deletionReconciler, Authorization: deletionClosePolicy{allow: true}, Audit: port.acknowledge})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, consumer := range organization.OrganizationDeletionConsumers() {
+		if consumer == "audit" || consumer == "organization" || slices.Contains(f.uninstalled, consumer) {
+			continue
+		}
+		if err := d.acknowledge(t, s, cascade, consumer, identity.LifecycleAcknowledgementApplied, 7); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := d.close(t, s, cascade); err != nil || got.Status != organization.CascadeDeletionPending || len(port.calls) != 0 {
+		t.Fatal("audit ran while another consumer was pending", got.Status, err, len(port.calls))
+	}
+	holds := organizationHoldNativeOwner(t, f, true)
+	if _, err := holds.Change(f.ctx, organizationHoldRequest(t, f.auth(d.tenant, organizationHoldPrivacyAdmin), readOrganizationHold(t, f, holds).Record, organization.OrganizationHoldPlace, "audit-place"), "127.0.0.1"); err != nil {
+		t.Fatal("place the hold", err)
+	}
+	if got, err := d.close(t, s, cascade); err != nil || got.Status != organization.CascadeArchivedHeld || len(port.calls) != 0 {
+		t.Fatal("a held closure ran audit", got.Status, err, len(port.calls))
+	}
+}
+
+// Audit is always frozen in the manifest: without a composed audit check an
+// unheld deletion never closes, however every other consumer settled.
+func TestDeletionClosureWithoutAnAuditCheckStaysPending(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d, cascade := admittedDeletion(t, f, nil)
+	s := deletionClosureService(t, f, true)
+	d.acknowledgeAll(t, s, cascade, "audit")
+	for range 2 {
+		if got, err := d.close(t, s, cascade); err != nil || got.Status != organization.CascadeDeletionPending {
+			t.Fatal("a deletion closed without its audit receipt", got.Status, err)
+		}
+	}
+	if state, _, _, _, _ := d.organizationRow(t); state != "archived" {
+		t.Fatal("a pending deletion changed the organization", state)
+	}
+}
+
+// A deletion admitted before the binding table existed has no kept binding:
+// it cannot prove its audit, so its closure fails unavailable and the
+// deletion stays pending, audit never asked.
+func TestDeletionClosureOfAnAdmissionWithoutAKeptBindingStaysPending(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d, cascade := admittedDeletion(t, f, nil)
+	for _, statement := range []string{
+		`ALTER TABLE organization.deletion_admission_bindings DISABLE TRIGGER organization_deletion_admission_binding_guard`,
+		`DELETE FROM organization.deletion_admission_bindings WHERE tenant_id=$1`,
+		`ALTER TABLE organization.deletion_admission_bindings ENABLE TRIGGER organization_deletion_admission_binding_guard`,
+	} {
+		var args []any
+		if strings.Contains(statement, "$1") {
+			args = []any{d.tenant}
+		}
+		if _, err := f.pool.Raw().Exec(f.ctx, statement, args...); err != nil {
+			t.Fatal("remove the kept binding", err)
+		}
+	}
+	port := &deletionAuditPort{}
+	s, err := organizationpg.NewDeletionClosureService(slugNativeOperationService(t, f.service), organizationpg.DeletionClosureConfig{ActorID: deletionReconciler, Authorization: deletionClosePolicy{allow: true}, Audit: port.acknowledge})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.acknowledgeAll(t, s, cascade, "audit")
+	if _, err := d.close(t, s, cascade); !errors.Is(err, organization.ErrUnavailable) || len(port.calls) != 0 {
+		t.Fatal("an admission without its binding did not stay unavailable", err, len(port.calls))
+	}
+	if state, _, _, _, _ := d.organizationRow(t); state != "archived" {
+		t.Fatal("a pending deletion changed the organization", state)
 	}
 }

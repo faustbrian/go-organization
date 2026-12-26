@@ -34,7 +34,31 @@ const deletionRedactedName = "deleted"
 type DeletionClosureConfig struct {
 	ActorID       identity.ActorID
 	Authorization authorization.Service
+	// Audit, when set, applies the frozen audit consumer inside the closure
+	// Work itself: an unheld deletion whose other consumers are settled
+	// closes once Audit proves the admission's audit record is retained, and
+	// the audit acknowledgement commits with the closure. A refusal aborts
+	// the Work and the deletion stays pending.
+	Audit DeletionAuditAcknowledger
 }
+
+// DeletionAuditInput is what the closure proved about the cascade for the
+// audit consumer: the admission's lifecycle event, the audit consumer's
+// frozen contract version and the admission command's kept binding.
+type DeletionAuditInput struct {
+	OrganizationID  organization.ID
+	CascadeID       organization.CascadeID
+	Generation      uint64
+	EventID         string
+	ContractVersion uint32
+	Admission       identity.CommandBinding
+}
+
+// DeletionAuditAcknowledger proves the admission's retained audit inside the
+// closure Work, run by owner for command, and returns audit's sealed
+// acknowledgement. A retry of the same cascade generation must return the
+// same acknowledgement without writing again.
+type DeletionAuditAcknowledger func(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, command identity.Command, in DeletionAuditInput) (identity.LifecycleAcknowledgementV1, error)
 
 // DeletionClosureService records consumer acknowledgements of admitted
 // deletions and terminalizes them. It owns no process or goroutine; a worker
@@ -321,7 +345,7 @@ WHERE d.tenant_id=$1 AND d.organization_id=$2 AND d.cascade_id=$3 AND d.generati
 		return nil, 0, err
 	}
 	in := &deletionClosureInput{organization: organization.Organization{ID: r.OrganizationID, TenantID: r.TenantID, Name: name, Slug: slug, Version: n}, cascade: r.CascadeID, generation: r.Generation, hold: hold}
-	digest, outcome, err := s.acknowledgements(ctx, poolQuerier{pool}, r)
+	digest, outcome, _, err := s.acknowledgements(ctx, poolQuerier{pool}, r)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -368,7 +392,7 @@ func (q poolQuerier) query(ctx context.Context, sql string, args ...any) (acknow
 // Limitation when the rest are external consumers whose latest
 // acknowledgement is an unsupported external delete the privacy administrator
 // waived, and zero otherwise.
-func (s *DeletionClosureService) acknowledgements(ctx context.Context, q acknowledgementQuerier, r DeletionCloseRequest) ([32]byte, organization.LifecycleCascadeStatus, error) {
+func (s *DeletionClosureService) acknowledgements(ctx context.Context, q acknowledgementQuerier, r DeletionCloseRequest) ([32]byte, organization.LifecycleCascadeStatus, bool, error) {
 	rows, err := q.query(ctx, `SELECT m.consumer_id,m.contract_version,m.external,coalesce(a.contract_version,0),coalesce(a.status,''),coalesce(a.limitation_code,''),coalesce(a.digest,'\x'::bytea),
  EXISTS(SELECT 1 FROM organization.deletion_waivers w WHERE w.tenant_id=m.tenant_id AND w.cascade_id=m.cascade_id AND w.generation=m.generation AND w.consumer_id=m.consumer_id AND w.acknowledgement_digest=a.digest)
 FROM organization.deletion_cascade_consumers m
@@ -378,19 +402,19 @@ LEFT JOIN LATERAL (SELECT contract_version,status,limitation_code,digest FROM or
 WHERE m.tenant_id=$1 AND m.organization_id=$2 AND m.cascade_id=$3 AND m.generation=$4::numeric ORDER BY m.consumer_id`,
 		string(r.TenantID), string(r.OrganizationID), string(r.CascadeID), strconv.FormatUint(r.Generation, 10))
 	if err != nil {
-		return [32]byte{}, 0, storageError(ctx, err)
+		return [32]byte{}, 0, false, storageError(ctx, err)
 	}
 	defer rows.Close()
 	// The digest input is framed in memory and hashed once.
 	var framed []byte
-	consumers, complete, limited := 0, true, false
+	consumers, complete, limited, auditInWork := 0, true, false, false
 	for rows.Next() {
 		var id, status, limitation string
 		var version, acknowledged int64
 		var external, waived bool
 		var digest []byte
 		if err = rows.Scan(&id, &version, &external, &acknowledged, &status, &limitation, &digest, &waived); err != nil {
-			return [32]byte{}, 0, storageError(ctx, err)
+			return [32]byte{}, 0, false, storageError(ctx, err)
 		}
 		consumers++
 		framed = append(append(framed, id...), 0)
@@ -400,22 +424,26 @@ WHERE m.tenant_id=$1 AND m.organization_id=$2 AND m.cascade_id=$3 AND m.generati
 		case acknowledged == version && external && waived && status == string(identity.LifecycleAcknowledgementLimited) && limitation == string(identity.LifecycleLimitationExternalOperationUnsupported):
 			framed = append(append(framed, digest...), "\x00waived"...)
 			limited = true
+		case id == "audit" && s.config.Audit != nil:
+			// The closure Work applies the audit consumer itself.
+			framed = append(framed, "\x00in-work"...)
+			auditInWork = true
 		default:
 			complete = false
 		}
 	}
 	if err = rows.Err(); err != nil {
-		return [32]byte{}, 0, storageError(ctx, err)
+		return [32]byte{}, 0, false, storageError(ctx, err)
 	}
 	out := sha256.Sum256(framed)
 	switch {
 	case consumers == 0 || !complete:
 		// A cascade without its frozen manifest never closes as deleted.
-		return out, 0, nil
+		return out, 0, false, nil
 	case limited:
-		return out, organization.CascadeCompletedLocalWithExternalLimitation, nil
+		return out, organization.CascadeCompletedLocalWithExternalLimitation, auditInWork, nil
 	default:
-		return out, organization.CascadeDeleted, nil
+		return out, organization.CascadeDeleted, auditInWork, nil
 	}
 }
 
@@ -471,12 +499,19 @@ func (p *Contributor) applyDeletionClosure(ctx context.Context, w kernel.Work, c
 		return identity.FeatureReceipt{}, identity.ConflictError{}
 	}
 	if deletedClosure(in.status) {
-		digest, outcome, err := p.deletionClosure.owner.acknowledgements(ctx, workQuerier{w}, DeletionCloseRequest{TenantID: b.TenantID, OrganizationID: c.org.ID, CascadeID: in.cascade, Generation: in.generation})
+		digest, outcome, auditInWork, err := p.deletionClosure.owner.acknowledgements(ctx, workQuerier{w}, DeletionCloseRequest{TenantID: b.TenantID, OrganizationID: c.org.ID, CascadeID: in.cascade, Generation: in.generation})
 		if err != nil {
 			return identity.FeatureReceipt{}, err
 		}
 		if outcome != in.status || digest != in.acknowledgement || record.State != organization.OrganizationHoldUnheld {
 			return identity.FeatureReceipt{}, identity.ConflictError{}
+		}
+		// The audit consumer runs before any closing write, so a refused
+		// receipt aborts the Work and leaves the deletion pending.
+		if auditInWork {
+			if err = p.applyDeletionAudit(ctx, w, c, command); err != nil {
+				return identity.FeatureReceipt{}, err
+			}
 		}
 	} else if record.State == organization.OrganizationHoldUnheld {
 		return identity.FeatureReceipt{}, identity.ConflictError{}
@@ -802,4 +837,50 @@ func deletionClosureName(status organization.LifecycleCascadeStatus) string {
 // fully deleted, or deleted locally with waived external limitations.
 func deletedClosure(status organization.LifecycleCascadeStatus) bool {
 	return status == organization.CascadeDeleted || status == organization.CascadeCompletedLocalWithExternalLimitation
+}
+
+// applyDeletionAudit runs the configured audit consumer inside the closure
+// Work and records its acknowledgement there, after checking it names this
+// cascade, the audit consumer's frozen contract and the admission's event.
+func (p *Contributor) applyDeletionAudit(ctx context.Context, w kernel.Work, c nativeCommand, command identity.Command) error {
+	owner := p.deletionClosure.owner
+	in := c.closure
+	b := c.spec.Binding
+	var raw []byte
+	var event, admission string
+	var contract int64
+	rows, err := w.Query(ctx, `SELECT a.binding,d.command_id,encode(o.canonical_sha256,'hex'),m.contract_version
+FROM organization.deletion_cascades d
+JOIN organization.deletion_admission_bindings a ON a.tenant_id=d.tenant_id AND a.cascade_id=d.cascade_id AND a.generation=d.generation
+JOIN public.identity_outbox_bindings o ON o.tenant_id=d.tenant_id AND o.command_id=decode(translate(d.command_id,'-_','+/')||'==','base64') AND o.event_index=0
+JOIN organization.deletion_cascade_consumers m ON m.tenant_id=d.tenant_id AND m.cascade_id=d.cascade_id AND m.generation=d.generation AND m.consumer_id='audit'
+WHERE d.tenant_id=$1 AND d.organization_id=$2 AND d.cascade_id=$3 AND d.generation=$4::numeric AND d.status=5`,
+		string(b.TenantID), string(c.org.ID), string(in.cascade), strconv.FormatUint(in.generation, 10))
+	if err = one(rows, err, &raw, &admission, &event, &contract); err != nil {
+		// A deletion admitted without its kept binding cannot prove its audit.
+		if errors.As(err, new(identity.ForbiddenError)) {
+			return identity.UnavailableError{}
+		}
+		return err
+	}
+	binding, err := decodeAdmissionBinding(raw, b.TenantID, c.org.ID, identity.CommandID(admission))
+	clear(raw)
+	if err != nil || contract < 1 || contract > 1<<31-1 {
+		return identity.UnavailableError{}
+	}
+	ack, err := owner.config.Audit(ctx, w, p, command, DeletionAuditInput{OrganizationID: c.org.ID, CascadeID: in.cascade, Generation: in.generation, EventID: event, ContractVersion: uint32(contract), Admission: binding})
+	if err != nil {
+		return err
+	}
+	r := ack.Record()
+	if !ack.Valid() || r.ConsumerID != "audit" || r.CascadeID != identity.CascadeID(in.cascade) || r.Generation != in.generation || r.ContractVersion != uint32(contract) ||
+		r.EventProfile != identity.LifecycleEventKernelLifecycleSHA256V1 || r.EventID != event || r.Status != identity.LifecycleAcknowledgementApplied {
+		return identity.UnavailableError{}
+	}
+	_, err = w.Exec(ctx, `INSERT INTO organization.deletion_acknowledgements(tenant_id,organization_id,cascade_id,generation,consumer_id,contract_version,checkpoint,event_profile,event_id,event_schema_major,event_schema_minor,mutation_version,status,limitation_code,occurred_at,evidence_key_version,digest,acknowledged_at)
+VALUES($1,$2,$3,$4::numeric,'audit',$5,$6::numeric,$7,$8,$9,$10,$11::numeric,$12,NULL,$13,$14,$15,clock_timestamp()) ON CONFLICT DO NOTHING`,
+		string(b.TenantID), string(c.org.ID), string(in.cascade), strconv.FormatUint(in.generation, 10), int64(r.ContractVersion), strconv.FormatUint(r.CheckpointVersion, 10),
+		string(r.EventProfile), r.EventID, int32(r.EventSchemaMajor), int32(r.EventSchemaMinor), strconv.FormatUint(r.MutationVersion, 10), string(r.Status),
+		time.UnixMicro(r.OccurredAtMicroseconds).UTC(), int64(r.EvidenceKeyVersion), r.Digest[:])
+	return err
 }
