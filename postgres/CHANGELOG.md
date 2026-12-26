@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add `InvitationDeliveryIndexMigrationSource`, a concurrently built
+  partial index over each organization's invitation send and resend
+  effects. The organization deletion delivery consumer reads it to find
+  every invitation delivery, including a send replaced by a resend.
+
 - Add `DeletionClosureService.AcknowledgeAuthorizationCache` and
   `Repository.AdvanceProviderRoleProjectionForDeletion`, the
   authorization/valkey deletion consumer. The deletion path admits only the
