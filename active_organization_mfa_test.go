@@ -44,17 +44,25 @@ func passwordTOTPObservation(t *testing.T, reader *policyReader, method string) 
 	reader.observation.Current = spec.Authority
 }
 
-func TestActiveOrganizationAdmitsPasswordTOTPOnlyWithMFAPassword(t *testing.T) {
+func TestActiveOrganizationAdmitsPasswordMFAOnlyWithMFAPassword(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		mfa    bool
 		method string
 		admit  bool
+		// selection marks a session the core admits that go-identity's
+		// selection command then refuses: its record cannot carry a
+		// selected organization.
+		selection bool
 	}{
-		{"without MFAPassword", false, "totp", false},
-		{"TOTP with MFAPassword", true, "totp", true},
-		{"recovery code with MFAPassword", true, "recovery-code", false},
-		{"OTP with MFAPassword", true, "otp", false},
+		{"without MFAPassword", false, "totp", false, false},
+		{"TOTP with MFAPassword", true, "totp", true, false},
+		{"recovery code with MFAPassword", true, "recovery-code", false, false},
+		// go-identity session records carry a selected organization only
+		// for TOTP, so OTP and security-key sessions pass the core gate and
+		// are refused by the selection command, before any write.
+		{"OTP with MFAPassword", true, "otp", false, true},
+		{"security key with MFAPassword", true, "security-key", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var reader *policyReader
@@ -74,6 +82,12 @@ func TestActiveOrganizationAdmitsPasswordTOTPOnlyWithMFAPassword(t *testing.T) {
 			if tc.admit {
 				if err != nil || command == (organization.Command{}) {
 					t.Fatal("password/TOTP session could not prepare an organization selection", err)
+				}
+				return
+			}
+			if tc.selection {
+				if !errors.Is(err, organization.ErrForbidden) || command != (organization.Command{}) || owner.reads == 0 || owner.writes != 0 {
+					t.Fatal("password/MFA session did not pass the core gate and stop at the selection command", err)
 				}
 				return
 			}

@@ -242,11 +242,13 @@ type Config struct {
 	// OwnerTransferAudience explicitly selects the signed primary-proof audience.
 	// Empty disables ownership transfer; it is independent of session audience.
 	OwnerTransferAudience string
-	// MFAPassword also authenticates completed password/TOTP sessions for
-	// operations, beside single-factor password sessions. The native
-	// adapter must fence the session's factor in its protected Work; this
-	// read check alone grants nothing. OTP and recovery-code MFA sessions,
-	// organization-scoped and passkey sessions stay denied.
+	// MFAPassword also authenticates password sessions completed with TOTP,
+	// OTP or a security key for operations, beside single-factor password
+	// sessions. The native adapter must fence the session's factor in its
+	// protected Work; this read check alone grants nothing. Owner transfer,
+	// archive, restore and delete accept only password/TOTP sessions, whose
+	// TOTP step-up proof they require. Recovery-code, organization-scoped
+	// and passkey sessions stay denied.
 	MFAPassword bool
 	// Passkey also authenticates passkey sessions, and completed
 	// passkey/TOTP sessions, for membership and invitation operations. The
@@ -873,14 +875,15 @@ func (s *Service) passkeySession(record session.Session, spec session.SessionSpe
 	return err == nil && factor.Method == "totp" && p.Purpose == session.PasskeyMFAPrimaryPurpose
 }
 
-// mfaPasswordSession reports a completed password/TOTP session when the
-// configuration selects that profile.
+// mfaPasswordSession reports a password session completed with TOTP, OTP or
+// a security key when the configuration selects that profile. Recovery-code
+// sessions never qualify.
 func (s *Service) mfaPasswordSession(record session.Session, spec session.SessionSpec) bool {
 	if !s.config.MFAPassword || spec.Authentication.Proof.Method != "password" {
 		return false
 	}
 	factor, err := record.MFAAuthentication().Bindings()
-	return err == nil && factor.Method == "totp"
+	return err == nil && (factor.Method == "totp" || factor.Method == "otp" || factor.Method == "security-key")
 }
 
 func (s *Service) authorize(ctx context.Context, actor identity.UserID, tenant identity.TenantID, org ID, orgVersion uint64, op Operation, correlation string) error {

@@ -96,10 +96,16 @@ func TestCoreServiceAuthenticatesTOTPSessionsOnlyWhenSelected(t *testing.T) {
 	}
 }
 
-func TestCoreServiceRefusesOTPSessionsEvenWhenSelected(t *testing.T) {
-	service, request, _ := mfaPasswordCoreFixture(t, "otp", true)
-	if _, err := service.Get(t.Context(), request); !errors.Is(err, organization.ErrForbidden) {
-		t.Fatal("an OTP-method MFA session authenticated", err)
+func TestCoreServiceAuthenticatesOTPAndSecurityKeySessionsOnlyWhenSelected(t *testing.T) {
+	for _, method := range []string{"otp", "security-key"} {
+		unselected, request, _ := mfaPasswordCoreFixture(t, method, false)
+		if _, err := unselected.Get(t.Context(), request); !errors.Is(err, organization.ErrForbidden) {
+			t.Fatal("a password/MFA session authenticated without MFAPassword", method, err)
+		}
+		selected, request, _ := mfaPasswordCoreFixture(t, method, true)
+		if _, err := selected.Get(t.Context(), request); err != nil {
+			t.Fatal("a selected password/MFA session was refused", method, err)
+		}
 	}
 }
 

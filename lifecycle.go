@@ -234,7 +234,9 @@ func (s *Service) validLifecycleProof(observed session.GetResult, proof authenti
 func (s *Service) freshActionProof(record session.Session, b session.SessionSpec, proof authentication.ReauthenticationProof, op Operation, audience string, now time.Time) bool {
 	method, assurance, purpose := "password", authentication.AssuranceSingleFactor, authentication.Purpose("identity.password.verify")
 	if b.Authentication.Proof.Method == "password" && record.MFAAuthentication() != (session.MFAAuthentication{}) {
-		if !s.mfaPasswordSession(record, b) {
+		// Only a password/TOTP session has a TOTP step-up profile today.
+		factor, err := record.MFAAuthentication().Bindings()
+		if !s.mfaPasswordSession(record, b) || err != nil || factor.Method != "totp" {
 			return false
 		}
 		method, assurance, purpose = "totp", authentication.AssuranceMultiFactor, authentication.Purpose(op)

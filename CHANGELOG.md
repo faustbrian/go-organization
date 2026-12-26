@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `Config.MFAPassword` authenticates password sessions completed with OTP
+  or a security key, beside TOTP; recovery-code sessions stay denied.
+  Owner transfer, archive, restore and delete still require a
+  password/TOTP session and its TOTP step-up proof.
+
 - `Config.Passkey` authenticates passkey sessions and completed
   passkey/TOTP sessions for membership and invitation operations; the native
   adapter fences their passkey mapping and factor generation in Work. Team
