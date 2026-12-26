@@ -8,6 +8,17 @@
   go-identity's `RequireOrganizationActorSessionFactor`. Recovery-code
   sessions still deny. Owner transfer and lifecycle step-up stay TOTP-only.
 
+- Add `Repository.ObserveDeletionPending` and `RequireDeletionPending`, the
+  fence a service actor working on a deleted organization's data holds in
+  place of the active-organization credential authority. Both admit only an
+  archived organization with exactly the cited cascade generation admitted
+  and unclosed, at its version and credential epoch with its legal hold,
+  and refuse any other state as forbidden; `RequireDeletionPending`
+  share-locks the organization row in the caller's Work. A pending deletion
+  can be held before it closes, so a caller that erases data must skip that
+  erasure unless the observation is unheld. Missing deletion or
+  credential-epoch storage is unavailable.
+
 - Add `InvitationDeliveryIndexMigrationSource`, a concurrently built
   partial index over each organization's invitation send and resend
   effects. The organization deletion delivery consumer reads it to find
