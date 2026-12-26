@@ -149,10 +149,16 @@ FROM identity_mfa.factor_authorities WHERE tenant_id=$1::text AND user_id=$2::te
 	if err := json.Unmarshal(wire, &record); err != nil {
 		t.Fatal(err)
 	}
-	if record["Schema"] != float64(2) {
-		t.Fatal("cookie member session is not a bearer-free CSRF password record", record["Schema"])
+	// A bearer password record (1) or bearer-free CSRF password record (2)
+	// becomes the matching password/MFA record schema of method.
+	switch record["Schema"] {
+	case float64(1):
+		record["Schema"] = map[string]int{"totp": 11, "otp": 19, "security-key": 23}[method]
+	case float64(2):
+		record["Schema"] = map[string]int{"totp": 12, "otp": 20, "security-key": 24}[method]
+	default:
+		t.Fatal("session is not a single-factor password record", record["Schema"])
 	}
-	record["Schema"] = map[string]int{"totp": 12, "otp": 20, "security-key": 24}[method]
 	authentication := record["Authentication"].(map[string]any)
 	proof := authentication["Proof"].(map[string]any)
 	proof["ID"], proof["Purpose"] = "AwMDAwMDAwMDAwMDAwMDAw", session.PasswordMFAPrimaryPurpose
@@ -231,6 +237,71 @@ func TestOperationActiveTeamOTPWorkFencesFactorGeneration(t *testing.T) {
 
 func TestOperationActiveTeamSecurityKeyWorkFencesFactorGeneration(t *testing.T) {
 	proveActiveTeamFactorWork(t, "security-key")
+}
+
+// A core-prepared membership mutation authenticates the owner's OTP- or
+// security-key-completed password session and fences its factor in Work: a
+// later factor generation denies the next mutation.
+func TestOperationAddMemberOTPSessionFencesFactorGeneration(t *testing.T) {
+	proveAddMemberFactorWork(t, "otp")
+}
+
+func TestOperationAddMemberSecurityKeySessionFencesFactorGeneration(t *testing.T) {
+	proveAddMemberFactorWork(t, "security-key")
+}
+
+func proveAddMemberFactorWork(t *testing.T, method string) {
+	f := newActiveOrganizationFixture(t)
+	installPasswordTOTPSessionRecords(t, f)
+	installPasswordMFAFactorHistory(t, f)
+	service, _, sessions, _ := activeTeamNativeService(t, f, true)
+	create := func(slug string) organization.ID {
+		t.Helper()
+		id, err := identity.NewSubjectID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		prepared, err := service.PrepareCreate(f.ctx, organization.CreateRequest{Authentication: f.owner, CommandID: commandID(t), ID: organization.ID(id), Slug: slug, Name: slug, CorrelationID: slug}, "127.0.0.1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result, err := service.Execute(f.ctx, prepared); err != nil || result.Receipt.Outcome != identity.CommitOutcomeCommitted {
+			t.Fatal("native organization creation", err)
+		}
+		return organization.ID(id)
+	}
+	first, second := create("mfa-member-first-"+method), create("mfa-member-second-"+method)
+	single := activeTeamNativeOriginal(t, f, sessions, f.owner, session.CredentialBearer)
+	completeCookieMemberWithFactor(t, f, single, method)
+	if original := activeTeamNativeOriginal(t, f, sessions, f.owner, session.CredentialBearer); original.MFAAuthentication() == (session.MFAAuthentication{}) {
+		t.Fatal("the owner session did not become password/MFA")
+	}
+	add := func(org organization.ID) error {
+		t.Helper()
+		prepared, err := service.PrepareAddMember(f.ctx, organization.MemberRequest{Authentication: f.owner, CommandID: commandID(t), OrganizationID: org, UserID: f.memberID, Role: organization.RoleMember, OrganizationVersion: 1, CorrelationID: "mfa-member-" + method}, "127.0.0.1")
+		if err != nil {
+			return err
+		}
+		result, err := service.Execute(f.ctx, prepared)
+		if err == nil && result.Receipt.Outcome != identity.CommitOutcomeCommitted {
+			t.Fatal("membership admission did not commit", result.Receipt.Outcome)
+		}
+		return err
+	}
+	if err := add(first); err != nil {
+		t.Fatal("a password/MFA owner session could not add a member", method, err)
+	}
+	spec, _ := single.Bindings()
+	if _, err := f.pool.Raw().Exec(f.ctx, `UPDATE identity_mfa.factor_authorities SET version=version+1 WHERE tenant_id=$1 AND user_id=$2`, string(spec.TenantID), string(spec.UserID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := add(second); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("a membership mutation ignored the owner's moved factor generation", method, err)
+	}
+	var members int
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*) FROM organization.memberships WHERE tenant_id=$1 AND organization_id=$2 AND user_id=$3`, string(spec.TenantID), string(second), string(f.memberID)).Scan(&members); err != nil || members != 0 {
+		t.Fatal("a refused membership mutation added the member", err, members)
+	}
 }
 
 func proveActiveTeamFactorWork(t *testing.T, method string) {

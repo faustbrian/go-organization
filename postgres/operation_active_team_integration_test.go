@@ -120,6 +120,10 @@ func activeTeamNativeService(t *testing.T, f *activeOrganizationFixture, passwor
 	}
 	c.Core.Teams, c.Authorization, c.Registry, c.Coordinator, c.TeamSelectionSessions = teams, policy, registry, coordinator, cookieSessions
 	c.Core.MFAPassword = mfa
+	if mfa {
+		// Core operations authenticate password/MFA sessions too.
+		c.Sessions = cookieSessions
+	}
 	service, err := organizationpg.NewService(participant, c)
 	if err != nil {
 		t.Fatal(err)
