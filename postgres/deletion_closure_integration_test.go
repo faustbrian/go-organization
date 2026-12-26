@@ -1135,6 +1135,20 @@ func TestDeletionClosureAuthorizationCacheAdvancesTheDeletedOrganizationsProject
 		t.Fatal("a failed projection advance left an acknowledgement", rows)
 	}
 	store := &providerRoleProjectionFenceStore{advance: func(_ context.Context, epoch uint64) (uint64, error) { return epoch, nil }}
+	// A version that moves between the advance and the acknowledgement (as a
+	// waiver does) refuses the stale checkpoint; a fresh advance then holds.
+	moving := &providerRoleProjectionFenceStore{advance: func(_ context.Context, epoch uint64) (uint64, error) {
+		if _, err := f.pool.Raw().Exec(f.ctx, `UPDATE organization.organizations SET version=version+1 WHERE tenant_id=$1 AND state='archived'`, d.tenant); err != nil {
+			t.Fatal(err)
+		}
+		return epoch, nil
+	}}
+	if err := acknowledge(deletionProjection(t, f, d.tenant, metadataOrganization, moving)); !errors.Is(err, organization.ErrConflict) {
+		t.Fatal("a checkpoint below the moved version was acknowledged", err)
+	}
+	if _, _, rows := row(); rows != 0 {
+		t.Fatal("a refused stale checkpoint left a row", rows)
+	}
 	if err := acknowledge(deletionProjection(t, f, d.tenant, metadataOrganization, store)); err != nil {
 		t.Fatal("the deleted organization's projection was not advanced", err)
 	}
