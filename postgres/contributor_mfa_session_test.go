@@ -122,21 +122,41 @@ func TestOriginalActorAdmissionAdmitsTOTPSessionsOnlyWhenSelected(t *testing.T) 
 	}
 }
 
-func TestOriginalActorAdmissionDeniesOtherMFAMethods(t *testing.T) {
-	for _, method := range []string{"otp", "recovery-code", "security-key"} {
+func TestOriginalActorAdmissionAdmitsOTPAndSecurityKeySessionsOnlyWhenSelected(t *testing.T) {
+	for _, method := range []string{"otp", "security-key"} {
 		config, _, completed, binding := mfaActorSessionFixture(t, method)
-		config.MFAPassword = true
+		config.MFAPassword = false
 		if _, _, _, err := originalActorAdmission(config, completed, binding); !errors.As(err, new(identity.ForbiddenError)) {
-			t.Fatal("non-TOTP MFA session admitted", method, err)
+			t.Fatal("password/MFA session admitted without the opt-in", method, err)
+		}
+		config.MFAPassword = true
+		if _, credential, _, err := originalActorAdmission(config, completed, binding); err != nil || credential == (kernel.CredentialAdmission{}) {
+			t.Fatal("selected password/MFA session denied", method, err)
 		}
 	}
 }
 
-func TestRequireActorSessionFactorDeniesOtherMFAMethodsBeforeWork(t *testing.T) {
-	for _, method := range []string{"otp", "recovery-code", "security-key"} {
+func TestOriginalActorAdmissionDeniesRecoveryCodeSessions(t *testing.T) {
+	config, _, completed, binding := mfaActorSessionFixture(t, "recovery-code")
+	config.MFAPassword = true
+	if _, _, _, err := originalActorAdmission(config, completed, binding); !errors.As(err, new(identity.ForbiddenError)) {
+		t.Fatal("recovery-code session admitted", err)
+	}
+}
+
+func TestRequireActorSessionFactorDeniesBeforeWork(t *testing.T) {
+	_, _, recovery, _ := mfaActorSessionFixture(t, "recovery-code")
+	if err := requireActorSessionFactor(t.Context(), kernel.Work{}, nil, recovery, "actor"); !errors.As(err, new(identity.ForbiddenError)) {
+		t.Fatal("recovery-code session reached the factor fence", err)
+	}
+	for _, method := range []string{"totp", "otp", "security-key"} {
 		_, _, completed, _ := mfaActorSessionFixture(t, method)
-		if err := requireActorSessionFactor(t.Context(), kernel.Work{}, nil, completed, "actor"); !errors.As(err, new(identity.ForbiddenError)) {
-			t.Fatal("non-TOTP MFA session reached the factor fence", method, err)
+		if err := requireActorSessionFactor(t.Context(), kernel.Work{}, nil, completed, "other"); !errors.As(err, new(identity.ForbiddenError)) {
+			t.Fatal("another user's session fenced for the actor", method, err)
+		}
+		// Admitted methods still need genuine organization Work.
+		if err := requireActorSessionFactor(t.Context(), kernel.Work{}, nil, completed, "actor"); err == nil {
+			t.Fatal("factor fence ran outside organization Work", method)
 		}
 	}
 }
@@ -214,11 +234,19 @@ func TestOriginalOrganizationSessionAdmissionSelectsTOTPOnlyWhenSelected(t *test
 	if _, credential, _, err := originalOrganizationSessionAdmission(config, completed, binding); err != nil || credential == (kernel.CredentialAdmission{}) {
 		t.Fatal("selected password/TOTP session denied organization selection", err)
 	}
-	for _, method := range []string{"otp", "recovery-code"} {
+	// go-identity admits OTP and security-key sessions to organization
+	// selection too; a recovery-code session stays refused.
+	for _, method := range []string{"otp", "security-key"} {
 		config, _, other, binding := mfaActorSessionFixture(t, method)
+		binding.RecordID = "session-a"
 		config.MFAPassword = true
-		if _, _, _, err := originalOrganizationSessionAdmission(config, other, binding); err == nil {
-			t.Fatal("non-TOTP MFA session entered organization selection", method)
+		if _, _, _, err := originalOrganizationSessionAdmission(config, other, binding); err != nil {
+			t.Fatal("selected password/MFA session denied organization selection", method, err)
 		}
+	}
+	config, _, recovery, binding := mfaActorSessionFixture(t, "recovery-code")
+	config.MFAPassword = true
+	if _, _, _, err := originalOrganizationSessionAdmission(config, recovery, binding); err == nil {
+		t.Fatal("recovery-code session entered organization selection")
 	}
 }

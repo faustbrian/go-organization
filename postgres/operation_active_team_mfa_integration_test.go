@@ -72,18 +72,66 @@ func installPasswordTOTPSessionRecords(t *testing.T, f *activeOrganizationFixtur
 // current factor generation. It returns that generation.
 func completeCookieMemberWithTOTP(t *testing.T, f *activeOrganizationFixture, original session.Session) uint64 {
 	t.Helper()
-	spec, _ := original.Bindings()
-	enrollment, _ := identity.NewCommandID()
+	return completeCookieMemberWithFactor(t, f, original, "totp")
+}
+
+// fixtureCommand claims and records one command of purpose and returns its
+// bytes.
+func fixtureCommand(t *testing.T, f *activeOrganizationFixture, tenant identity.TenantID, purpose string) []byte {
+	t.Helper()
+	id, _ := identity.NewCommandID()
+	raw := totpCommandBytes(t, id)
 	for _, statement := range []string{
-		`INSERT INTO identity.identity_command_id_claims(command_id,tenant_id,purpose,fingerprint,fingerprint_key_version,safe_fields) VALUES($1,$2,'identity.mfa.enable',decode(repeat('02',32),'hex'),1,decode('01','hex'))`,
-		`INSERT INTO identity.commands(command_id,tenant_id,purpose) VALUES($1,$2,'identity.mfa.enable')`,
+		`INSERT INTO identity.identity_command_id_claims(command_id,tenant_id,purpose,fingerprint,fingerprint_key_version,safe_fields) VALUES($1,$2,$3,decode(repeat('02',32),'hex'),1,decode('01','hex'))`,
+		`INSERT INTO identity.commands(command_id,tenant_id,purpose) VALUES($1,$2,$3)`,
 	} {
-		if _, err := f.pool.Raw().Exec(f.ctx, statement, totpCommandBytes(t, enrollment), string(spec.TenantID)); err != nil {
-			t.Fatal(err)
+		if _, err := f.pool.Raw().Exec(f.ctx, statement, raw, string(tenant), purpose); err != nil {
+			t.Fatal(purpose, err)
 		}
 	}
-	if _, err := f.pool.Raw().Exec(f.ctx, `INSERT INTO identity_mfa.totp_factors(tenant_id,user_id,factor_id,state,enrollment_version,row_version,algorithm,digits,period_seconds,skew_steps,issuer,encrypted_secret,created_command_id,created_purpose,created_at,enrollment_expires_at,confirmed_at) VALUES($1,$2,'BgYGBgYGBgYGBgYGBgYGBg',2,1,1,'SHA1',6,30,1,'fixture',decode('01','hex'),$3,'identity.mfa.enable',clock_timestamp()-interval '1 minute',clock_timestamp()+interval '10 minutes',clock_timestamp())`, string(spec.TenantID), string(spec.UserID), totpCommandBytes(t, enrollment)); err != nil {
-		t.Fatal("confirmed TOTP fixture", err)
+	return raw
+}
+
+// completeCookieMemberWithFactor gives the cookie member one confirmed factor
+// of method (totp, otp over its verified email, or security-key) and rewrites
+// its genuine browser session as completed password/MFA with that factor at
+// the current factor generation. It returns that generation.
+func completeCookieMemberWithFactor(t *testing.T, f *activeOrganizationFixture, original session.Session, method string) uint64 {
+	t.Helper()
+	spec, _ := original.Bindings()
+	tenant, user := string(spec.TenantID), string(spec.UserID)
+	enrollmentVersion := uint64(1)
+	switch method {
+	case "totp":
+		enrollment := fixtureCommand(t, f, spec.TenantID, "identity.mfa.enable")
+		if _, err := f.pool.Raw().Exec(f.ctx, `INSERT INTO identity_mfa.totp_factors(tenant_id,user_id,factor_id,state,enrollment_version,row_version,algorithm,digits,period_seconds,skew_steps,issuer,encrypted_secret,created_command_id,created_purpose,created_at,enrollment_expires_at,confirmed_at) VALUES($1,$2,'BgYGBgYGBgYGBgYGBgYGBg',2,1,1,'SHA1',6,30,1,'fixture',decode('01','hex'),$3,'identity.mfa.enable',clock_timestamp()-interval '1 minute',clock_timestamp()+interval '10 minutes',clock_timestamp())`, tenant, user, enrollment); err != nil {
+			t.Fatal("confirmed TOTP fixture", err)
+		}
+	case "otp":
+		created := fixtureCommand(t, f, spec.TenantID, "identity.mfa.enable")
+		activation := fixtureCommand(t, f, spec.TenantID, "identity.mfa.otp-verify")
+		if _, err := f.pool.Raw().Exec(f.ctx, `INSERT INTO identity_mfa.otp_factors(tenant_id,user_id,factor_id,state,enrollment_version,row_version,channel,identifier_id,identifier_version,verification_version,created_command_id,created_purpose,created_at,enrollment_expires_at,confirmed_at,activation_command_id,activation_before_version,activation_authority_before)
+SELECT $1::text,$2::text,'BgYGBgYGBgYGBgYGBgYGBg',2,1,2,'email',i.identifier_id,i.version,i.verification_version,$3,'identity.mfa.enable',clock_timestamp()-interval '1 minute',clock_timestamp()+interval '10 minutes',clock_timestamp(),$4,1,a.version
+FROM identity.identifiers i JOIN identity_mfa.factor_authorities a ON a.tenant_id=i.tenant_id AND a.user_id=i.user_id
+WHERE i.tenant_id=$1::text AND i.user_id=$2::text AND i.kind='email' AND i.verified AND i.verification_state=2`, tenant, user, created, activation); err != nil {
+			t.Fatal("confirmed OTP fixture", err)
+		}
+	case "security-key":
+		created := fixtureCommand(t, f, spec.TenantID, "identity.mfa.security-key-register-options")
+		activation := fixtureCommand(t, f, spec.TenantID, "identity.mfa.security-key-register-verify")
+		if _, err := f.pool.Raw().Exec(f.ctx, `INSERT INTO identity_mfa.security_key_enrollments(tenant_id,user_id,factor_id,row_version,authority_version,rp_id,origin,rp_version,user_handle,created_command_id,created_purpose,created_at,expires_at)
+SELECT $1::text,$2::text,'BgYGBgYGBgYGBgYGBgYGBg',1,version,'example.com','https://example.com',1,decode(repeat('07',32),'hex'),$3,'identity.mfa.security-key-register-options',clock_timestamp()-interval '1 minute',clock_timestamp()+interval '10 minutes'
+FROM identity_mfa.factor_authorities WHERE tenant_id=$1::text AND user_id=$2::text`, tenant, user, created); err != nil {
+			t.Fatal("security-key enrollment fixture", err)
+		}
+		if _, err := f.pool.Raw().Exec(f.ctx, `INSERT INTO identity_mfa.security_key_factors(tenant_id,user_id,factor_id,row_version,credential_id,authority_before,activation_command_id,activation_purpose,confirmed_at)
+SELECT $1::text,$2::text,'BgYGBgYGBgYGBgYGBgYGBg',2,decode('0102','hex'),version,$3,'identity.mfa.security-key-register-verify',clock_timestamp()
+FROM identity_mfa.factor_authorities WHERE tenant_id=$1::text AND user_id=$2::text`, tenant, user, activation); err != nil {
+			t.Fatal("confirmed security-key fixture", err)
+		}
+		enrollmentVersion = 2
+	default:
+		t.Fatal("unsupported fixture factor", method)
 	}
 	var generation uint64
 	if err := f.pool.Raw().QueryRow(f.ctx, `UPDATE identity_mfa.factor_authorities SET active_factors=1 WHERE tenant_id=$1 AND user_id=$2 RETURNING version::text::bigint`, string(spec.TenantID), string(spec.UserID)).Scan(&generation); err != nil {
@@ -104,15 +152,15 @@ func completeCookieMemberWithTOTP(t *testing.T, f *activeOrganizationFixture, or
 	if record["Schema"] != float64(2) {
 		t.Fatal("cookie member session is not a bearer-free CSRF password record", record["Schema"])
 	}
-	record["Schema"] = 12
+	record["Schema"] = map[string]int{"totp": 12, "otp": 20, "security-key": 24}[method]
 	authentication := record["Authentication"].(map[string]any)
 	proof := authentication["Proof"].(map[string]any)
 	proof["ID"], proof["Purpose"] = "AwMDAwMDAwMDAwMDAwMDAw", session.PasswordMFAPrimaryPurpose
 	record["Authority"].(map[string]any)["Factor"] = map[string]any{"Present": true, "Binding": map[string]any{"ScopeKey": key, "Version": generation}}
 	record["MFA"] = map[string]any{
 		"CommandID": "BAQEBAQEBAQEBAQEBAQEBA", "PrimaryCommandID": "AwMDAwMDAwMDAwMDAwMDAw", "ContinuationID": "BQUFBQUFBQUFBQUFBQUFBQ",
-		"ContinuationScopeDigest": append([]int{1}, make([]int, 31)...), "Method": "totp", "FactorID": "BgYGBgYGBgYGBgYGBgYGBg",
-		"EnrollmentVersion": 1, "FactorAuthorityVersion": generation, "ContinuationVersion": 1, "Remember": record["Remember"],
+		"ContinuationScopeDigest": append([]int{1}, make([]int, 31)...), "Method": method, "FactorID": "BgYGBgYGBgYGBgYGBgYGBg",
+		"EnrollmentVersion": enrollmentVersion, "FactorAuthorityVersion": generation, "ContinuationVersion": 1, "Remember": record["Remember"],
 		"VerifiedAt": record["IssuedAt"], "ValidUntil": proof["ExpiresAt"],
 	}
 	completed, err := json.Marshal(record)
@@ -120,16 +168,79 @@ func completeCookieMemberWithTOTP(t *testing.T, f *activeOrganizationFixture, or
 		t.Fatal(err)
 	}
 	if _, err := f.pool.Raw().Exec(f.ctx, `UPDATE session_store.sessions SET record=$3::jsonb WHERE tenant_id=$1 AND session_id=$2`, string(spec.TenantID), spec.SessionID, string(completed)); err != nil {
-		t.Fatal("completed password/TOTP session record", err)
+		t.Fatal("completed password/MFA session record", method, err)
 	}
 	return generation
 }
 
+// installPasswordMFAFactorHistory adds the recovery, factor-reference, OTP
+// and security-key factor histories above the TOTP history, so a session can
+// complete with an OTP or security-key factor.
+func installPasswordMFAFactorHistory(t *testing.T, f *activeOrganizationFixture) {
+	t.Helper()
+	totp := mfapg.TOTPFactorMigrationSource{Base: mfapg.ContinuationMigrationSource{Base: mfapg.MigrationSource{Version: 1}, Version: 3}, Version: 4}
+	source := mfapg.SecurityKeyFactorMigrationSource{Base: mfapg.SecurityKeyEnrollmentMigrationSource{Base: mfapg.OTPFactorMigrationSource{Base: mfapg.FactorReferenceMigrationSource{Base: mfapg.RecoveryMigrationSource{Base: totp, Version: 5}, Version: 6}, Version: 7}, Version: 8}, IndexVersion: 9, Version: 10}
+	steps, err := source.Load(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range steps {
+		if step.Version() < 5 {
+			continue
+		}
+		if _, err := f.pool.Raw().Exec(f.ctx, step.UpSQL()); err != nil {
+			t.Fatal("password/MFA factor history", step.Name(), err)
+		}
+	}
+	// The session records of OTP- and security-key-completed password
+	// sessions need their own record constraints above password/TOTP.
+	for _, selected := range []struct {
+		source interface {
+			Load(context.Context) ([]migrations.Migration, error)
+		}
+		from migrations.Version
+	}{
+		{sessionpg.MFARecoveryMigrationSource{Schema: "session_store", Version: 8005}, 8005},
+		{sessionpg.MFAOTPRecordMigrationSource{Schema: "session_store", Version: 8006}, 8006},
+		{sessionpg.SecurityKeyMFARecordMigrationSource{Schema: "session_store", PreviousConstraint: "session_record_binding_v9", Version: 8007}, 8007},
+	} {
+		steps, err := selected.source.Load(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, step := range steps {
+			if step.Version() < selected.from {
+				continue
+			}
+			if _, err := f.pool.Raw().Exec(f.ctx, step.UpSQL()); err != nil {
+				t.Fatal("password/MFA session record history", step.Name(), err)
+			}
+		}
+	}
+}
+
 func TestOperationActiveTeamTOTPWorkFencesFactorGeneration(t *testing.T) {
+	proveActiveTeamFactorWork(t, "totp")
+}
+
+// An OTP- or security-key-completed password session selects its team at its
+// factor generation, and the Work's own fence sees a later generation change.
+func TestOperationActiveTeamOTPWorkFencesFactorGeneration(t *testing.T) {
+	proveActiveTeamFactorWork(t, "otp")
+}
+
+func TestOperationActiveTeamSecurityKeyWorkFencesFactorGeneration(t *testing.T) {
+	proveActiveTeamFactorWork(t, "security-key")
+}
+
+func proveActiveTeamFactorWork(t *testing.T, method string) {
 	f := newActiveOrganizationFixture(t)
 	installPasswordTOTPSessionRecords(t, f)
+	if method != "totp" {
+		installPasswordMFAFactorHistory(t, f)
+	}
 	service, operations, sessions, preferences := activeTeamNativeService(t, f, true)
-	org := f.create(t, "native-active-team-totp")
+	org := f.create(t, "native-active-team-"+method)
 	id, err := identity.NewSubjectID()
 	if err != nil {
 		t.Fatal(err)
@@ -150,17 +261,17 @@ func TestOperationActiveTeamTOTPWorkFencesFactorGeneration(t *testing.T) {
 		t.Fatal("native team membership", err)
 	}
 	single := activeTeamNativeOriginal(t, f, sessions, f.cookieMember, session.CredentialCookie)
-	generation := completeCookieMemberWithTOTP(t, f, single)
+	generation := completeCookieMemberWithFactor(t, f, single, method)
 	original := activeTeamNativeOriginal(t, f, sessions, f.cookieMember, session.CredentialCookie)
 	if original.MFAAuthentication() == (session.MFAAuthentication{}) {
-		t.Fatal("the cookie member session did not become password/TOTP")
+		t.Fatal("the cookie member session did not become password/MFA")
 	}
 	spec, _ := original.Bindings()
 	admit := func(ctx context.Context, user identity.UserID) error { return ctx.Err() }
 	request := organization.TeamActiveSetRequest{Authentication: organization.TeamActiveSetAuthentication{TenantID: baselineTenant, Cookie: f.cookieMember.Bearer, CSRF: f.cookieMemberCSRF}, SessionID: spec.SessionID, TeamID: organization.OptionalTeamID{Present: true, Value: team}, IdempotencyKey: selectionKey(t, "totp-team-select"), CorrelationID: "totp-team"}
 	out, err := operations.TeamActiveSet(f.ctx, request, "127.0.0.1", admit)
 	if err != nil || out.Selection.TeamID != request.TeamID {
-		t.Fatal("a password/TOTP session could not select its team at its factor generation", err)
+		t.Fatal("a password/MFA session could not select its team at its factor generation", err)
 	}
 	preference := func() (uint64, string) {
 		t.Helper()
@@ -171,7 +282,7 @@ func TestOperationActiveTeamTOTPWorkFencesFactorGeneration(t *testing.T) {
 		return current.PreferenceVersion, current.Selection.TeamID
 	}
 	if version, selected := preference(); version != 1 || selected != string(team) {
-		t.Fatal("committed password/TOTP selection is not durable")
+		t.Fatal("committed password/MFA selection is not durable")
 	}
 	// Move the factor generation after observation, when the clear command is
 	// reserved and before its Work, so only the Work's own factor fence sees it.
@@ -184,7 +295,7 @@ func TestOperationActiveTeamTOTPWorkFencesFactorGeneration(t *testing.T) {
 		}
 	}()
 	clear := request
-	clear.TeamID, clear.IdempotencyKey = organization.OptionalTeamID{}, selectionKey(t, "totp-team-clear")
+	clear.TeamID, clear.IdempotencyKey = organization.OptionalTeamID{}, selectionKey(t, method+"-team-clear")
 	denied, err := operations.TeamActiveSet(f.ctx, clear, "127.0.0.1", admit)
 	if err == nil || denied != (organization.TeamActiveSetResult{}) || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("team-selection Work ignored a factor generation change after observation", err)
@@ -194,7 +305,7 @@ func TestOperationActiveTeamTOTPWorkFencesFactorGeneration(t *testing.T) {
 		t.Fatal("the factor generation did not move between observation and Work", err, current)
 	}
 	if version, selected := preference(); version != 1 || selected != string(team) {
-		t.Fatal("a refused password/TOTP selection changed the preference")
+		t.Fatal("a refused password/MFA selection changed the preference")
 	}
 }
 

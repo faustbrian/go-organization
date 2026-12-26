@@ -50,12 +50,13 @@ type ContributorConfig struct {
 	// step-up proof. They require MFAPassword and their password profile;
 	// a command's profile follows its original session.
 	ArchiveTOTPPrimary, RestoreTOTPPrimary, OwnerTransferTOTPPrimary *passwordpg.ActionPrimarySource
-	// MFAPassword opts into completed password/TOTP sessions for every
-	// mutation admitted here: Work fences the session's original factor
-	// enrollment and generation beside the actor's password and policy.
-	// Single-factor password sessions stay admitted. It cannot be combined
-	// with active selection, active team, owner transfer or lifecycle, whose
-	// profiles remain single-factor. OTP and recovery-code sessions deny.
+	// MFAPassword opts into password sessions completed with TOTP, OTP or a
+	// security key for every mutation admitted here: Work fences the
+	// session's original factor and generation beside the actor's password
+	// and policy. Single-factor password sessions stay admitted and
+	// recovery-code sessions deny. Owner transfer and lifecycle still need
+	// their TOTP step-up profiles, whose proofs admit password/TOTP sessions
+	// only.
 	MFAPassword bool
 	// ActiveOrganization explicitly enables exact-session password/bearer
 	// selection through the session owner's effect. Install that owner's

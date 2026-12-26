@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `MFAPassword` admits password sessions completed with OTP or a security
+  key, beside TOTP, for membership, invitation, role, team and team
+  selection actors; Work fences the session's own factor through
+  go-identity's `RequireOrganizationActorSessionFactor`. Recovery-code
+  sessions still deny. Owner transfer and lifecycle step-up stay TOTP-only.
+
 - Add `InvitationDeliveryIndexMigrationSource`, a concurrently built
   partial index over each organization's invitation send and resend
   effects. The organization deletion delivery consumer reads it to find

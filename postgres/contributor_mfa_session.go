@@ -14,32 +14,41 @@ import (
 
 // originalActorAdmission derives the acting user's original directory,
 // password and policy expectations from the authenticated session record. A
-// single-factor password session uses the original profile. A completed
-// password/TOTP session is admitted only when ContributorConfig.MFAPassword
-// opts in; OTP and recovery-code MFA sessions deny. It performs no IO.
+// single-factor password session uses the original profile. A password
+// session completed with TOTP, OTP or a security key is admitted only when
+// ContributorConfig.MFAPassword opts in; recovery-code sessions deny. It
+// performs no IO.
 func originalActorAdmission(c ContributorConfig, record session.Session, b identity.CommandBinding) (kernel.DirectoryAuthorityAdmission, kernel.CredentialAdmission, kernel.UserAuthorizationAdmission, error) {
 	if record.MFAAuthentication() == (session.MFAAuthentication{}) {
 		return sessionpg.OriginalSessionAdmission(c.Profile, record, b)
 	}
 	factor, err := record.MFAAuthentication().Bindings()
-	if !c.MFAPassword || err != nil || factor.Method != "totp" {
+	if !c.MFAPassword || err != nil || !actorSessionFactorMethod(factor.Method) {
 		return kernel.DirectoryAuthorityAdmission{}, kernel.CredentialAdmission{}, kernel.UserAuthorizationAdmission{}, identity.ForbiddenError{}
 	}
 	return sessionpg.OriginalMFAPasswordSessionAdmission(c.Profile, record, b)
 }
 
-// requireActorSessionFactor fences a password/TOTP session's original factor
-// enrollment and generation in the same Work, after the actor's directory,
-// password and policy. A single-factor session has no factor to fence.
+// actorSessionFactorMethod is a factor whose completed password session may
+// act in organization Work: TOTP, OTP or a security key, never a recovery code.
+func actorSessionFactorMethod(method string) bool {
+	return method == "totp" || method == "otp" || method == "security-key"
+}
+
+// requireActorSessionFactor fences a password/MFA session's original factor
+// (TOTP, OTP or security key) and generation in the same Work, after the
+// actor's directory, password and policy. A single-factor session has no
+// factor to fence. The session's user must be the acting user.
 func requireActorSessionFactor(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, record session.Session, actor identity.UserID) error {
 	if record.MFAAuthentication() == (session.MFAAuthentication{}) {
 		return nil
 	}
-	factor, err := record.MFAAuthentication().Bindings()
-	if err != nil || factor.Method != "totp" {
+	s, err := record.Bindings()
+	factor, fe := record.MFAAuthentication().Bindings()
+	if err != nil || fe != nil || s.UserID != actor || !actorSessionFactorMethod(factor.Method) {
 		return identity.ForbiddenError{}
 	}
-	return mfapg.RequireOrganizationActorTOTPSessionFactor(ctx, w, owner, actor, factor.FactorID, mfapg.TOTPSessionFactorState{EnrollmentVersion: factor.EnrollmentVersion, AuthorityVersion: factor.FactorAuthorityVersion})
+	return mfapg.RequireOrganizationActorSessionFactor(ctx, w, owner, record)
 }
 
 // mfaPasswordProfileConflict reports MFAPassword combined with a profile that
@@ -51,8 +60,9 @@ func mfaPasswordProfileConflict(c ContributorConfig) bool {
 
 // originalOrganizationSessionAdmission derives the original expectations of a
 // session that may hold a selected organization. A single-factor password
-// session uses the organization password profile; a completed password/TOTP
-// bearer or cookie session needs MFAPassword. Other MFA sessions deny. No IO.
+// session uses the organization password profile; a password session
+// completed with TOTP, OTP or a security key needs MFAPassword. Recovery-code
+// sessions deny. No IO.
 func originalOrganizationSessionAdmission(c ContributorConfig, record session.Session, b identity.CommandBinding) (kernel.DirectoryAuthorityAdmission, kernel.CredentialAdmission, kernel.UserAuthorizationAdmission, error) {
 	if record.MFAAuthentication() == (session.MFAAuthentication{}) {
 		return sessionpg.OriginalOrganizationPasswordSessionAdmission(c.Profile, record, b)
