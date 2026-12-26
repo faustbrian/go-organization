@@ -2,11 +2,14 @@ package postgres
 
 import (
 	"context"
+	"errors"
+	"strconv"
 	"strings"
 	"time"
 
 	identity "github.com/faustbrian/go-identity"
 	organization "github.com/faustbrian/go-organization"
+	"github.com/jackc/pgx/v5"
 )
 
 // WithProviderRoleProjectionFrom returns a detached receiver copy selecting only
@@ -124,4 +127,60 @@ func (r *Repository) AdvanceProviderRoleProjection(ctx context.Context, tenant i
 		return zero, err
 	}
 	return observed, nil
+}
+
+// AdvanceProviderRoleProjectionForDeletion is the deletion path of
+// AdvanceProviderRoleProjection. Deletion archives the organization, which
+// the owner-authority read refuses; this path admits only that frozen state:
+// an archived organization with exactly this cascade generation pending and
+// unclosed. For the projection's own organization it advances the store to
+// the archived version and returns it; for any other organization the
+// projection holds nothing and it reports not applicable without IO on the
+// store. It grants no authority.
+func (r *Repository) AdvanceProviderRoleProjectionForDeletion(ctx context.Context, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64) (version uint64, applicable bool, err error) {
+	query := organization.CredentialAuthorityQuery{TenantID: tenant, OrganizationID: org}
+	if r == nil || r.pool == nil || ctx == nil || query.Validate() != nil || generation == 0 {
+		return 0, false, organization.ErrInvalidInput
+	}
+	if _, err := organization.ParseCascadeID(string(cascade)); err != nil {
+		return 0, false, organization.ErrInvalidInput
+	}
+	if r.roleProjection == nil || r.roleProjection.Store == nil {
+		return 0, false, organization.ErrUnavailable
+	}
+	if tenant != r.roleProjection.TenantID || org != r.roleProjection.OrganizationID {
+		return 0, false, nil
+	}
+	bounded, cancel := context.WithTimeout(ctx, r.maximum)
+	defer cancel()
+	if !r.providerRoleProjectionAvailable(bounded) {
+		if err := bounded.Err(); err != nil {
+			return 0, false, err
+		}
+		return 0, false, organization.ErrUnavailable
+	}
+	var raw string
+	err = r.pool.Raw().QueryRow(bounded, `SELECT o.version::text FROM organization.organizations o JOIN organization.deletion_cascades d USING(tenant_id,organization_id)
+WHERE o.tenant_id=$1 AND o.organization_id=$2 AND o.state='archived' AND d.cascade_id=$3 AND d.generation=$4::numeric AND d.status=5
+ AND NOT EXISTS(SELECT 1 FROM organization.deletion_closures c WHERE c.tenant_id=o.tenant_id AND c.organization_id=o.organization_id)`,
+		string(tenant), string(org), string(cascade), strconv.FormatUint(generation, 10)).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, organization.ErrConflict
+	}
+	if err != nil {
+		return 0, false, storageError(bounded, err)
+	}
+	if version, err = positive(raw); err != nil {
+		return 0, false, err
+	}
+	transport, stop := context.WithTimeout(bounded, providerRoleProjectionBudget)
+	defer stop()
+	floor, err := r.roleProjection.Store.Advance(transport, version)
+	if contextErr := transport.Err(); contextErr != nil {
+		return 0, false, contextErr
+	}
+	if err != nil || floor < version {
+		return 0, false, organization.ErrUnavailable
+	}
+	return version, true, nil
 }

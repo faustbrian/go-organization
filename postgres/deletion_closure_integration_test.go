@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,8 @@ import (
 	migrationpg "github.com/faustbrian/go-migrations/v3/postgres"
 	organization "github.com/faustbrian/go-organization"
 	organizationpg "github.com/faustbrian/go-organization/postgres"
+	envelope "github.com/faustbrian/go-secret-envelope/v2"
+	"github.com/faustbrian/go-secret-envelope/v2/adapters/keyring"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 )
@@ -1087,5 +1090,85 @@ func TestDeletionClosureOfAnAdmissionWithoutAKeptBindingStaysPending(t *testing.
 	}
 	if state, _, _, _, _ := d.organizationRow(t); state != "archived" {
 		t.Fatal("a pending deletion changed the organization", state)
+	}
+}
+
+func deletionProjection(t *testing.T, f *ownerFixture, tenant string, org organization.ID, store *providerRoleProjectionFenceStore) *organizationpg.Repository {
+	t.Helper()
+	keys, err := keyring.New(map[string][]byte{"deletion-projection": make([]byte, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	crypto, err := envelope.NewService(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := organizationpg.NewRepositoryWithProviderRoleProjection(f.pool, organizationpg.Config{MaximumDuration: time.Second}, organizationpg.ProviderRoleProjectionConfig{
+		TenantID: identity.TenantID(tenant), OrganizationID: org, Store: store, Envelope: crypto, KeyReference: "deletion-projection",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return repo
+}
+
+func TestDeletionClosureAuthorizationCacheAdvancesTheDeletedOrganizationsProjection(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	installDeletionGrantTables(t, f)
+	d, cascade := admittedDeletion(t, f, nil)
+	s := deletionClosureService(t, f, true)
+	acknowledge := func(repo *organizationpg.Repository) error {
+		return s.AcknowledgeAuthorizationCache(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, deletionEvidenceKey, repo)
+	}
+	row := func() (status, checkpoint string, rows int) {
+		t.Helper()
+		if err := f.pool.Raw().QueryRow(f.ctx, `SELECT coalesce(max(status),''),coalesce(max(checkpoint)::text,''),count(*)::int FROM organization.deletion_acknowledgements WHERE tenant_id=$1 AND consumer_id='authorization/valkey'`, d.tenant).Scan(&status, &checkpoint, &rows); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	failing := &providerRoleProjectionFenceStore{advance: func(context.Context, uint64) (uint64, error) { return 0, errors.New("transport down") }}
+	if err := acknowledge(deletionProjection(t, f, d.tenant, metadataOrganization, failing)); err == nil {
+		t.Fatal("a failed projection advance acknowledged")
+	}
+	if _, _, rows := row(); rows != 0 {
+		t.Fatal("a failed projection advance left an acknowledgement", rows)
+	}
+	store := &providerRoleProjectionFenceStore{advance: func(_ context.Context, epoch uint64) (uint64, error) { return epoch, nil }}
+	if err := acknowledge(deletionProjection(t, f, d.tenant, metadataOrganization, store)); err != nil {
+		t.Fatal("the deleted organization's projection was not advanced", err)
+	}
+	_, _, _, version, _ := d.organizationRow(t)
+	status, checkpoint, rows := row()
+	if len(store.epochs) != 1 || strconv.FormatUint(store.epochs[0], 10) != version || status != "applied" || checkpoint != version || rows != 1 || store.reads+store.writes != 0 {
+		t.Fatal("the projection did not advance to the archived version and acknowledge it", store.epochs, version, status, checkpoint, rows)
+	}
+	if err := acknowledge(deletionProjection(t, f, d.tenant, metadataOrganization, store)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, rows := row(); rows != 1 {
+		t.Fatal("a repeated cache acknowledgement added a row", rows)
+	}
+	d.acknowledgeAll(t, s, cascade, "authorization/valkey")
+	if got, err := d.close(t, s, cascade); err != nil || got.Status != organization.CascadeDeleted {
+		t.Fatal("closure after the cache acknowledgement failed", got.Status, err)
+	}
+	if err := acknowledge(deletionProjection(t, f, d.tenant, metadataOrganization, store)); !errors.Is(err, organization.ErrConflict) {
+		t.Fatal("the deletion path advanced a closed deletion", err)
+	}
+}
+
+func TestDeletionClosureAuthorizationCacheOfAnotherOrganizationIsNotApplicable(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	installDeletionGrantTables(t, f)
+	d, cascade := admittedDeletion(t, f, nil)
+	s := deletionClosureService(t, f, true)
+	store := &providerRoleProjectionFenceStore{advance: func(_ context.Context, epoch uint64) (uint64, error) { return epoch, nil }}
+	if err := s.AcknowledgeAuthorizationCache(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, deletionEvidenceKey, deletionProjection(t, f, d.tenant, "another-organization", store)); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT status FROM organization.deletion_acknowledgements WHERE tenant_id=$1 AND consumer_id='authorization/valkey'`, d.tenant).Scan(&status); err != nil || status != "not-applicable" || len(store.epochs) != 0 {
+		t.Fatal("another organization's projection was not reported not applicable", status, len(store.epochs), err)
 	}
 }

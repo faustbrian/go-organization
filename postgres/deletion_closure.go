@@ -761,6 +761,12 @@ func (s *DeletionClosureService) acknowledgeOrganization(ctx context.Context, tx
 // first; while it reports work remaining, or declines to seal, nothing is
 // acknowledged and its changes still commit.
 func (s *DeletionClosureService) acknowledgeLocal(ctx context.Context, tx pgx.Tx, consumer string, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64, key identity.LifecycleAcknowledgementEvidenceKey, now time.Time, apply func() (remaining, seal bool, err error)) (bool, error) {
+	return s.acknowledgeLocalAs(ctx, tx, consumer, identity.LifecycleAcknowledgementApplied, tenant, org, cascade, generation, key, now, apply)
+}
+
+// acknowledgeLocalAs is acknowledgeLocal sealing status, applied or
+// not-applicable. Either one settles the consumer once.
+func (s *DeletionClosureService) acknowledgeLocalAs(ctx context.Context, tx pgx.Tx, consumer string, status identity.LifecycleAcknowledgementStatus, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64, key identity.LifecycleAcknowledgementEvidenceKey, now time.Time, apply func() (remaining, seal bool, err error)) (bool, error) {
 	// Concurrent reconcilers serialize on the frozen manifest row in a
 	// statement of its own; the read below then takes a fresh snapshot that
 	// sees an acknowledgement the other committed while this one waited.
@@ -777,7 +783,7 @@ func (s *DeletionClosureService) acknowledgeLocal(ctx context.Context, tx pgx.Tx
 	var contract int64
 	var acknowledged bool
 	err = tx.QueryRow(ctx, `SELECT o.version::text,encode(b.canonical_sha256,'hex'),m.contract_version,
- EXISTS(SELECT 1 FROM organization.deletion_acknowledgements a WHERE a.tenant_id=d.tenant_id AND a.organization_id=d.organization_id AND a.cascade_id=d.cascade_id AND a.generation=d.generation AND a.consumer_id=$5 AND a.status='applied' AND a.contract_version=m.contract_version)
+ EXISTS(SELECT 1 FROM organization.deletion_acknowledgements a WHERE a.tenant_id=d.tenant_id AND a.organization_id=d.organization_id AND a.cascade_id=d.cascade_id AND a.generation=d.generation AND a.consumer_id=$5 AND a.status IN('applied','not-applicable') AND a.contract_version=m.contract_version)
  FROM organization.deletion_cascades d
 JOIN organization.organizations o USING(tenant_id,organization_id)
 JOIN public.identity_outbox_bindings b ON b.tenant_id=d.tenant_id AND b.command_id=decode(translate(d.command_id,'-_','+/')||'==','base64') AND b.event_index=0
@@ -806,7 +812,7 @@ WHERE d.tenant_id=$1 AND d.organization_id=$2 AND d.cascade_id=$3 AND d.generati
 			return remaining, err
 		}
 	}
-	ack, err := identity.SealLifecycleAcknowledgementV1(identity.LifecycleAcknowledgementSpecV1{CascadeID: identity.CascadeID(cascade), Generation: generation, ConsumerID: consumer, ContractVersion: uint32(contract), EventProfile: identity.LifecycleEventKernelLifecycleSHA256V1, EventID: event, EventSchemaMajor: 1, CheckpointVersion: n, MutationVersion: n, Status: identity.LifecycleAcknowledgementApplied, OccurredAtMicroseconds: now.UnixMicro()}, key)
+	ack, err := identity.SealLifecycleAcknowledgementV1(identity.LifecycleAcknowledgementSpecV1{CascadeID: identity.CascadeID(cascade), Generation: generation, ConsumerID: consumer, ContractVersion: uint32(contract), EventProfile: identity.LifecycleEventKernelLifecycleSHA256V1, EventID: event, EventSchemaMajor: 1, CheckpointVersion: n, MutationVersion: n, Status: status, OccurredAtMicroseconds: now.UnixMicro()}, key)
 	if err != nil {
 		return false, organization.ErrInvalidInput
 	}
@@ -883,4 +889,55 @@ VALUES($1,$2,$3,$4::numeric,'audit',$5,$6::numeric,$7,$8,$9,$10,$11::numeric,$12
 		string(r.EventProfile), r.EventID, int32(r.EventSchemaMajor), int32(r.EventSchemaMinor), strconv.FormatUint(r.MutationVersion, 10), string(r.Status),
 		time.UnixMicro(r.OccurredAtMicroseconds).UTC(), int64(r.EvidenceKeyVersion), r.Digest[:])
 	return err
+}
+
+// AcknowledgeAuthorizationCache applies the authorization/valkey consumer
+// through projection, the repository whose provider role projection the
+// deployment selected. For the projection's own organization it advances the
+// projection's epoch to the deleted organization's frozen archived version
+// and acknowledges applied at that version; the organization must not have
+// changed since. Any other organization holds no entry in that projection,
+// so the consumer is not applicable. It acknowledges once per cascade.
+func (s *DeletionClosureService) AcknowledgeAuthorizationCache(ctx context.Context, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64, key identity.LifecycleAcknowledgementEvidenceKey, projection *Repository) error {
+	if ctx == nil || s == nil || projection == nil || !scope(string(tenant)) || !scope(string(org)) || generation == 0 {
+		return organization.ErrInvalidInput
+	}
+	version, applicable, err := projection.AdvanceProviderRoleProjectionForDeletion(ctx, tenant, org, cascade, generation)
+	if err != nil {
+		return err
+	}
+	status := identity.LifecycleAcknowledgementNotApplicable
+	if applicable {
+		status = identity.LifecycleAcknowledgementApplied
+	}
+	core := s.operations.source.config.Core
+	bounded, cancel := context.WithTimeout(ctx, core.MaximumDuration)
+	defer cancel()
+	var refused error
+	err = pgx.BeginFunc(bounded, s.operations.source.participant.repository.pool.Raw(), func(tx pgx.Tx) error {
+		_, refused = s.acknowledgeLocalAs(bounded, tx, "authorization/valkey", status, tenant, org, cascade, generation, key, core.Clock.Now(), func() (bool, bool, error) {
+			if !applicable {
+				return false, true, nil
+			}
+			// The advance proved only the version it read; a change since
+			// (a waiver) needs a new advance before the checkpoint holds.
+			var current string
+			err := tx.QueryRow(bounded, `SELECT version::text FROM organization.organizations WHERE tenant_id=$1 AND organization_id=$2 AND state='archived' FOR SHARE`, string(tenant), string(org)).Scan(&current)
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && current != strconv.FormatUint(version, 10) {
+				return false, false, organization.ErrConflict
+			}
+			if err != nil {
+				return false, false, storageError(bounded, err)
+			}
+			return false, true, nil
+		})
+		return refused
+	})
+	if refused != nil {
+		return refused
+	}
+	if err != nil {
+		return storageError(bounded, err)
+	}
+	return nil
 }

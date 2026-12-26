@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Add `DeletionClosureService.AcknowledgeAuthorizationCache` and
+  `Repository.AdvanceProviderRoleProjectionForDeletion`, the
+  authorization/valkey deletion consumer. The deletion path admits only the
+  archived organization with that cascade generation pending: the selected
+  provider role projection of the deleted organization advances to its
+  archived version, which is acknowledged applied. A projection selected for
+  another organization holds none of its entries and acknowledges
+  not-applicable.
+
 - `DeletionClosureConfig.Audit` applies the frozen audit consumer inside the
   closure Work: once every other consumer has settled, an unheld Close hands
   the cascade's admission event, the audit contract version and the kept
