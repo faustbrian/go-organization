@@ -10,9 +10,9 @@
   `AcknowledgeAuthorization` and `AcknowledgeAuthorizationCache` refuse a
   key not listed under `organization`, `authorization` or
   `authorization/valkey` as forbidden before any work. A missing, empty or
-  zero key, the same key (version and material) under two consumers, or an
-  `Audit` port without `audit` keys is refused at construction; giving each
-  consumer distinct key material is the deployment's duty.
+  zero key, the same key material at any version under two consumers or
+  twice under one, or an `Audit` port without `audit` keys is refused at
+  construction.
 
 - `DeletionPlanConfig.TOTPPrimary` selects the delete-bound TOTP step-up
   source for TOTP-enrolled owners. It is required exactly when the

@@ -73,6 +73,16 @@ func consumerEvidenceKey(consumer string) identity.LifecycleAcknowledgementEvide
 	return k
 }
 
+// consumerKeyAtVersion is consumer's stand-in material under another version.
+func consumerKeyAtVersion(t *testing.T, consumer string, version uint32) identity.LifecycleAcknowledgementEvidenceKey {
+	t.Helper()
+	k, err := identity.NewLifecycleAcknowledgementEvidenceKey(version, sha256.Sum256([]byte("deletion-acknowledgement\x00"+consumer)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
 // deletionConsumerKeys gives every catalog consumer, and the stand-in
 // outside the manifest, its own key.
 func deletionConsumerKeys() map[string][]identity.LifecycleAcknowledgementEvidenceKey {
@@ -1235,13 +1245,7 @@ func TestDeletionClosureRefusesAnAcknowledgementSealedWithAnotherConsumersKey(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, key := range map[string]identity.LifecycleAcknowledgementEvidenceKey{"another consumer's key": consumerEvidenceKey("organization"), "a key no consumer holds": stranger, "its key at another version": func() identity.LifecycleAcknowledgementEvidenceKey {
-		k, err := identity.NewLifecycleAcknowledgementEvidenceKey(2, sha256.Sum256([]byte("deletion-acknowledgement\x00sso")))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return k
-	}()} {
+	for name, key := range map[string]identity.LifecycleAcknowledgementEvidenceKey{"another consumer's key": consumerEvidenceKey("organization"), "a key no consumer holds": stranger, "its key at another version": consumerKeyAtVersion(t, "sso", 2)} {
 		ack, err := identity.SealLifecycleAcknowledgementV1(d.acknowledgementSpec(t, s, cascade, "sso", identity.LifecycleAcknowledgementApplied, 7), key)
 		if err != nil {
 			t.Fatal(err)
@@ -1327,6 +1331,12 @@ func TestDeletionClosureRequiresEachConsumersOwnKeys(t *testing.T) {
 			}
 		},
 		"audit port without audit's keys": func(k map[string][]identity.LifecycleAcknowledgementEvidenceKey) { delete(k, "audit") },
+		"another consumer's material at another version": func(k map[string][]identity.LifecycleAcknowledgementEvidenceKey) {
+			k["sso"] = []identity.LifecycleAcknowledgementEvidenceKey{consumerKeyAtVersion(t, "scim", 2)}
+		},
+		"its own material at two versions": func(k map[string][]identity.LifecycleAcknowledgementEvidenceKey) {
+			k["sso"] = append(k["sso"], consumerKeyAtVersion(t, "sso", 2))
+		},
 	} {
 		selected := deletionConsumerKeys()
 		keys(selected)

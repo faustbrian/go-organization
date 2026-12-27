@@ -53,22 +53,28 @@ type DeletionClosureConfig struct {
 const maximumConsumerKeys = 64
 
 // validConsumerKeys requires at least one nonzero key per named consumer, at
-// most maximumConsumerKeys each, and no key shared between or repeated
-// within consumers.
+// most maximumConsumerKeys each, and distinct material for every key: the
+// same material at any version, under two consumers or twice under one, is
+// refused, because its holder could seal under either version.
 func validConsumerKeys(keys map[string][]identity.LifecycleAcknowledgementEvidenceKey) bool {
 	if len(keys) == 0 {
 		return false
 	}
-	seen := map[identity.LifecycleAcknowledgementEvidenceKey]bool{}
+	var all []identity.LifecycleAcknowledgementEvidenceKey
 	for consumer, list := range keys {
 		if !scope(consumer) || len(list) == 0 || len(list) > maximumConsumerKeys {
 			return false
 		}
 		for _, key := range list {
-			if key == (identity.LifecycleAcknowledgementEvidenceKey{}) || seen[key] {
+			if key == (identity.LifecycleAcknowledgementEvidenceKey{}) {
 				return false
 			}
-			seen[key] = true
+			for _, earlier := range all {
+				if key.SameMaterial(earlier) {
+					return false
+				}
+			}
+			all = append(all, key)
 		}
 	}
 	return true
@@ -128,10 +134,9 @@ type DeletionClosureService struct {
 
 // NewDeletionClosureService validates the reconciler without IO and keeps its
 // own copy of ConsumerKeys. Missing, empty or zero keys, more than 64 keys
-// for one consumer, the same key (version and material) under two consumers
-// or twice under one, or an Audit port without "audit" keys is invalid
-// input. Equal material under different versions cannot be detected here:
-// giving each consumer distinct key material is the deployment's duty.
+// for one consumer, the same key material at any version under two
+// consumers or twice under one, or an Audit port without "audit" keys is
+// invalid input.
 func NewDeletionClosureService(source *OperationService, c DeletionClosureConfig) (*DeletionClosureService, error) {
 	if source == nil || source.state == nil || !scope(string(c.ActorID)) || c.Authorization == nil || !validConsumerKeys(c.ConsumerKeys) ||
 		c.Audit != nil && len(c.ConsumerKeys["audit"]) == 0 {
