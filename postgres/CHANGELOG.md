@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Add `ContributorConfig.ArchiveOTPPrimary`, `RestoreOTPPrimary` and
+  `OwnerTransferOTPPrimary`: with `MFAPassword` and the operation's TOTP
+  profile, an OTP-enrolled owner archives, restores or transfers ownership
+  with an action-bound OTP step-up proof. An MFA-enrolled owner's command
+  now uses the profile of its proof's factor kind, at preparation and when
+  restored, and a kind without a profile is refused, never another. These
+  actions now admit sessions completed by TOTP, OTP or a security key and
+  fence that session factor
+  (`mfapostgres.RequireActionPrimarySessionFactors`).
+
 - Breaking: `DeletionClosureConfig.ConsumerKeys` is required. It names each
   consumer's own evidence keys (current and retained, at most 64), and
   `Acknowledge` and the in-Work audit acknowledgement record an

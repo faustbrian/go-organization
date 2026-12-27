@@ -215,6 +215,37 @@ func TestMFAPasswordAdmitsTOTPOwnerProfiles(t *testing.T) {
 	if !validTOTPPrimaries(ContributorConfig{}) {
 		t.Fatal("no TOTP profile was refused")
 	}
+	// An OTP profile needs the operation's TOTP and password profiles and
+	// MFAPassword, and must be a genuine OTP source.
+	for name, c := range map[string]ContributorConfig{
+		"OTP without MFAPassword": {OwnerTransferPrimary: password, OwnerTransferTOTPPrimary: totp, OwnerTransferOTPPrimary: totp},
+		"OTP without TOTP":        {MFAPassword: true, OwnerTransferPrimary: password, OwnerTransferOTPPrimary: totp},
+		"OTP not an OTP source":   {MFAPassword: true, OwnerTransferPrimary: password, OwnerTransferTOTPPrimary: totp, OwnerTransferOTPPrimary: totp},
+		"lifecycle OTP alone":     {MFAPassword: true, ArchivePrimary: password, ArchiveOTPPrimary: totp},
+	} {
+		if validTOTPPrimaries(c) {
+			t.Fatal("an invalid OTP owner profile was accepted", name)
+		}
+	}
+}
+
+func TestOrganizationActionPrimaryFollowsTheProofKind(t *testing.T) {
+	password, totp, otp := &passwordpg.ActionPrimarySource{}, &passwordpg.ActionPrimarySource{}, &passwordpg.ActionPrimarySource{}
+	for _, c := range []struct {
+		enrolled bool
+		method   string
+		want     *passwordpg.ActionPrimarySource
+	}{
+		{true, "totp", totp}, {true, "otp", otp}, {true, "password", nil}, {true, "security-key", nil}, {true, "", nil},
+		{false, "password", password}, {false, "totp", password},
+	} {
+		if got := preparedPrimary(c.enrolled, c.method, password, totp, otp); got != c.want {
+			t.Fatal("wrong profile for the proof kind", c.enrolled, c.method)
+		}
+	}
+	if factorPrimary("otp", totp, nil) != nil || factorPrimary("totp", nil, otp) != nil {
+		t.Fatal("a missing profile fell back to the other factor kind")
+	}
 }
 
 func TestOriginalOrganizationSessionAdmissionSelectsTOTPOnlyWhenSelected(t *testing.T) {

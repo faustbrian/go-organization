@@ -50,6 +50,14 @@ type ContributorConfig struct {
 	// step-up proof. They require MFAPassword and their password profile;
 	// a command's profile follows its original session.
 	ArchiveTOTPPrimary, RestoreTOTPPrimary, OwnerTransferTOTPPrimary *passwordpg.ActionPrimarySource
+	// ArchiveOTPPrimary, RestoreOTPPrimary and OwnerTransferOTPPrimary
+	// optionally select an OTP-enrolled owner's profile for the same
+	// operations: a one-use action-bound OTP step-up proof
+	// (mfapostgres.NewOrganizationActionOTPFactorSource). They require
+	// MFAPassword and the operation's TOTP profile. An MFA-enrolled owner's
+	// command uses the profile of its proof's factor kind, never another;
+	// a kind without a profile is refused.
+	ArchiveOTPPrimary, RestoreOTPPrimary, OwnerTransferOTPPrimary *passwordpg.ActionPrimarySource
 	// MFAPassword opts into password sessions completed with TOTP, OTP or a
 	// security key for every mutation admitted here: Work fences the
 	// session's original factor and generation beside the actor's password
@@ -921,13 +929,15 @@ func (p *Contributor) admit(ctx context.Context, w kernel.Work, c nativeCommand,
 		// The MFA owner locks both real rows in canonical subject order through
 		// Work. Repeat at final commit; session validity alone is not this fence.
 		if c.original.MFAAuthentication() != (session.MFAAuthentication{}) {
-			// A TOTP-enrolled owner: fence the session factor and, for a
-			// transfer, the target's generation, enrolled or not.
+			// An MFA-enrolled owner: fence the TOTP, OTP or security-key
+			// factor that completed the session and, for a transfer, the
+			// target's generation, enrolled or not. The proof's own factor
+			// is fenced by its profile.
 			factor, err := c.original.MFAAuthentication().Bindings()
-			if err != nil || factor.Method != "totp" {
+			if err != nil {
 				return identity.ForbiddenError{}
 			}
-			return mfapg.RequireActionPrimaryTOTPFactors(ctx, w, p, command, factor.FactorID, mfapg.TOTPSessionFactorState{EnrollmentVersion: factor.EnrollmentVersion, AuthorityVersion: factor.FactorAuthorityVersion}, c.targetFactorVersion)
+			return mfapg.RequireActionPrimarySessionFactors(ctx, w, p, command, factor, c.targetFactorVersion)
 		}
 		if c.operation == organization.OwnerTransfer {
 			return mfapg.RequireOwnerTransferFactors(ctx, w, p, command, c.actorFactorVersion, c.targetFactorVersion)

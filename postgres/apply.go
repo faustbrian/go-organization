@@ -528,15 +528,18 @@ func (p *Contributor) RecoverParticipant(ctx context.Context, w kernel.RecoveryW
 		if err != nil {
 			return kernel.RecoveryUnknown, err
 		}
-		if p.config.OwnerTransferTOTPPrimary != nil {
-			// The command used exactly one profile; a marker in either one
+		for _, factor := range []*passwordpg.ActionPrimarySource{p.config.OwnerTransferTOTPPrimary, p.config.OwnerTransferOTPPrimary} {
+			if factor == nil {
+				continue
+			}
+			// The command used exactly one profile; a marker in any one
 			// means its proof was consumed.
-			totpStatus, err := p.config.OwnerTransferTOTPPrimary.Recover(ctx, w, p)
+			factorStatus, err := factor.Recover(ctx, w, p)
 			if err != nil {
 				return kernel.RecoveryUnknown, err
 			}
-			if totpStatus != kernel.RecoveryNotCommitted {
-				proofStatus = totpStatus
+			if factorStatus != kernel.RecoveryNotCommitted {
+				proofStatus = factorStatus
 			}
 		}
 		if proofStatus != status {

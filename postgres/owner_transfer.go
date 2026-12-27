@@ -59,10 +59,8 @@ func (s *Service) PrepareOwnerTransfer(ctx context.Context, r organization.Owner
 		}
 		fields = append(fields, identity.FeatureField{Name: subject.field, Value: identity.FeatureValue{Kind: identity.FeatureUint64, Uint64: version}})
 	}
-	primary := s.participant.config.OwnerTransferPrimary
-	if actorTOTP {
-		primary = s.participant.config.OwnerTransferTOTPPrimary
-	}
+	config := s.participant.config
+	primary := preparedPrimary(actorTOTP, x.OwnerTransferProof.Proof.Method, config.OwnerTransferPrimary, config.OwnerTransferTOTPPrimary, config.OwnerTransferOTPPrimary)
 	if primary == nil {
 		return PreparedCommand{}, organization.ErrForbidden
 	}
@@ -86,7 +84,7 @@ func transferCaller(b identity.CommandBinding, now time.Time) authorization.Deci
 }
 
 func (p *Contributor) restoreTransfer(ctx context.Context, c nativeCommand, command identity.Command) (passwordpg.ActionPrimaryAdmission, error) {
-	primary := actionPrimary(c.original, p.config.OwnerTransferPrimary, p.config.OwnerTransferTOTPPrimary)
+	primary := restoredPrimary(c.original, command, p.config.OwnerTransferPrimary, p.config.OwnerTransferTOTPPrimary, p.config.OwnerTransferOTPPrimary)
 	if primary == nil {
 		return passwordpg.ActionPrimaryAdmission{}, identity.ForbiddenError{}
 	}

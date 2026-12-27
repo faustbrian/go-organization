@@ -94,6 +94,9 @@ func NewService(p *Contributor, c ServiceConfig) (*Service, error) {
 	if p.config.OwnerTransferTOTPPrimary != nil && !p.config.OwnerTransferTOTPPrimary.Matches(string(organization.OwnerTransfer), c.Core.OwnerTransferAudience) {
 		return nil, organization.ErrInvalidInput
 	}
+	if p.config.OwnerTransferOTPPrimary != nil && !p.config.OwnerTransferOTPPrimary.Matches(string(organization.OwnerTransfer), c.Core.OwnerTransferAudience) {
+		return nil, organization.ErrInvalidInput
+	}
 	factory := organization.NewService
 	if p.selection != nil {
 		factory = organization.NewActiveOrganizationService

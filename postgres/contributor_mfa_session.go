@@ -73,36 +73,74 @@ func originalOrganizationSessionAdmission(c ContributorConfig, record session.Se
 	return sessionpg.OriginalOrganizationMFAPasswordSessionAdmission(c.Profile, record, b)
 }
 
-// validTOTPPrimaries requires each TOTP profile to be a TOTP source for its
-// exact operation and audience, beside its password profile, with MFAPassword.
+// validTOTPPrimaries requires each TOTP profile to be a TOTP source, and each
+// OTP profile an OTP source beside the operation's TOTP profile, for its
+// exact operation and audience, beside its password profile, with
+// MFAPassword.
 func validTOTPPrimaries(c ContributorConfig) bool {
 	for _, p := range []struct {
-		totp, password *passwordpg.ActionPrimarySource
-		op             organization.Operation
-		audience       string
+		factor, totp, password *passwordpg.ActionPrimarySource
+		method                 string
+		op                     organization.Operation
+		audience               string
 	}{
-		{c.ArchiveTOTPPrimary, c.ArchivePrimary, organization.Archive, c.Lifecycle.ProofAudience},
-		{c.RestoreTOTPPrimary, c.RestorePrimary, organization.Restore, c.Lifecycle.ProofAudience},
-		{c.OwnerTransferTOTPPrimary, c.OwnerTransferPrimary, organization.OwnerTransfer, ""},
+		{c.ArchiveTOTPPrimary, c.ArchiveTOTPPrimary, c.ArchivePrimary, "totp", organization.Archive, c.Lifecycle.ProofAudience},
+		{c.RestoreTOTPPrimary, c.RestoreTOTPPrimary, c.RestorePrimary, "totp", organization.Restore, c.Lifecycle.ProofAudience},
+		{c.OwnerTransferTOTPPrimary, c.OwnerTransferTOTPPrimary, c.OwnerTransferPrimary, "totp", organization.OwnerTransfer, ""},
+		{c.ArchiveOTPPrimary, c.ArchiveTOTPPrimary, c.ArchivePrimary, "otp", organization.Archive, c.Lifecycle.ProofAudience},
+		{c.RestoreOTPPrimary, c.RestoreTOTPPrimary, c.RestorePrimary, "otp", organization.Restore, c.Lifecycle.ProofAudience},
+		{c.OwnerTransferOTPPrimary, c.OwnerTransferTOTPPrimary, c.OwnerTransferPrimary, "otp", organization.OwnerTransfer, ""},
 	} {
-		if p.totp == nil {
+		if p.factor == nil {
 			continue
 		}
-		if !c.MFAPassword || p.password == nil || !p.totp.TOTP() || p.password.TOTP() {
+		if !c.MFAPassword || p.password == nil || p.totp == nil || p.factor.FactorMethod() != p.method || p.password.TOTP() {
 			return false
 		}
-		if p.op != organization.OwnerTransfer && !p.totp.Matches(string(p.op), p.audience) {
+		if p.op != organization.OwnerTransfer && !p.factor.Matches(string(p.op), p.audience) {
 			return false
 		}
 	}
 	return true
 }
 
-// actionPrimary selects the operation's profile for an original session: the
-// TOTP profile for a completed password/TOTP session, else the password one.
-func actionPrimary(record session.Session, password, totp *passwordpg.ActionPrimarySource) *passwordpg.ActionPrimarySource {
-	if record.MFAAuthentication() != (session.MFAAuthentication{}) {
+// factorPrimary is the factor-backed profile for a proof of method: the
+// TOTP or the OTP profile, never the other and never the password one.
+func factorPrimary(method string, totp, otp *passwordpg.ActionPrimarySource) *passwordpg.ActionPrimarySource {
+	switch method {
+	case "totp":
 		return totp
+	case "otp":
+		return otp
+	default:
+		return nil
+	}
+}
+
+// preparedPrimary selects a new command's profile: an MFA-enrolled actor's
+// proof selects the factor profile of its kind, and an unenrolled actor
+// uses the password profile.
+func preparedPrimary(enrolled bool, proofMethod string, password, totp, otp *passwordpg.ActionPrimarySource) *passwordpg.ActionPrimarySource {
+	if enrolled {
+		return factorPrimary(proofMethod, totp, otp)
+	}
+	return password
+}
+
+// restoredPrimary selects an original command's profile from the proof
+// method it retains: a factor proof restores through that factor's
+// profile, a password proof through the password profile when its
+// original session was single-factor.
+func restoredPrimary(record session.Session, command identity.Command, password, totp, otp *passwordpg.ActionPrimarySource) *passwordpg.ActionPrimarySource {
+	method, err := passwordpg.ActionPrimaryCommandProofMethod(command)
+	if err != nil {
+		return nil
+	}
+	if primary := factorPrimary(method, totp, otp); primary != nil {
+		return primary
+	}
+	if record.MFAAuthentication() != (session.MFAAuthentication{}) || method == "totp" || method == "otp" {
+		return nil
 	}
 	return password
 }
