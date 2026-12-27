@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `DeletionPlanConfig.TOTPPrimary` selects the delete-bound TOTP step-up
+  source for TOTP-enrolled owners. It is required exactly when the
+  organization service selects `MFAPassword`, must be a TOTP source for
+  delete with the profile's proof audience, and is refused otherwise; the
+  plan and the admission pick it or `Primary` from the owner's enrolled
+  factor version.
+
 - `MFAPassword` admits password sessions completed with OTP or a security
   key, beside TOTP, for membership, invitation, role, team and team
   selection actors; Work fences the session's own factor through

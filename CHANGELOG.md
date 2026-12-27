@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `DeletionPreparer` admits a completed password/TOTP session's delete-bound
+  TOTP step-up (multi-factor, purpose `identity.organization.delete`) when
+  `MFAPassword` is selected, using the same owner action proof rule as
+  archive and restore. A single-factor password session still proves
+  deletion with a password proof.
+
 - `Config.MFAPassword` authenticates password sessions completed with OTP
   or a security key, beside TOTP; recovery-code sessions stay denied.
   Owner transfer, archive, restore and delete still require a
