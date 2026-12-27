@@ -246,9 +246,11 @@ type Config struct {
 	// OTP or a security key for operations, beside single-factor password
 	// sessions. The native adapter must fence the session's factor in its
 	// protected Work; this read check alone grants nothing. Owner transfer,
-	// archive, restore and delete accept only password/TOTP sessions, whose
-	// TOTP step-up proof they require. Recovery-code, organization-scoped
-	// and passkey sessions stay denied.
+	// archive and restore accept any such session with a TOTP or OTP step-up
+	// proof bound to the action, the proof's kind selecting the native
+	// profile. Delete accepts only a password/TOTP session with a TOTP
+	// step-up proof. Recovery-code, organization-scoped and passkey sessions
+	// stay denied.
 	MFAPassword bool
 	// Passkey also authenticates passkey sessions, and completed
 	// passkey/TOTP sessions, for membership and invitation operations. The

@@ -165,7 +165,14 @@ func TestCoreServiceRefusesOtherSessionProfilesEvenWhenSelected(t *testing.T) {
 // completed password/TOTP session, with a TOTP step-up for delete.
 func mfaDeletionPreparationFixture(t *testing.T) (*organization.DeletionPreparer, organization.DeletionPrepareRequest, *policyOwner) {
 	t.Helper()
-	s, read, owner := mfaPasswordCoreFixture(t, "totp", true)
+	return mfaDeletionPreparationFixtureFor(t, "totp")
+}
+
+// mfaDeletionPreparationFixtureFor is mfaDeletionPreparationFixture for a
+// password session completed by method.
+func mfaDeletionPreparationFixtureFor(t *testing.T, method string) (*organization.DeletionPreparer, organization.DeletionPrepareRequest, *policyOwner) {
+	t.Helper()
+	s, read, owner := mfaPasswordCoreFixture(t, method, true)
 	now := time.Date(2026, 10, 18, 12, 0, 1, 0, time.UTC)
 	key, err := organization.NewCascadeID()
 	if err != nil {
@@ -260,5 +267,22 @@ func TestDeletionPreparationRefusesTOTPStepUpForSingleFactorSessions(t *testing.
 	req.Proof.Proof.IssuedAt, req.Proof.Proof.ExpiresAt = at.now.Add(-time.Second), at.now.Add(5*time.Minute)
 	if _, err := p.Prepare(t.Context(), req); !errors.Is(err, organization.ErrForbidden) || owner.writes != 0 {
 		t.Fatal("a single-factor session prepared deletion with a TOTP step-up", err)
+	}
+}
+
+// Deletion stays TOTP-only: OTP and security-key completed sessions are
+// refused even with a TOTP delete proof, and a TOTP session's OTP delete
+// proof is refused, all before any write.
+func TestDeletionPreparationRefusesOTPAndSecurityKeySessionsAndOTPProofs(t *testing.T) {
+	for _, method := range []string{"otp", "security-key"} {
+		p, req, owner := mfaDeletionPreparationFixtureFor(t, method)
+		if _, err := p.Prepare(t.Context(), req); !errors.Is(err, organization.ErrForbidden) || owner.writes != 0 {
+			t.Fatal("a non-TOTP MFA session prepared deletion", method, err)
+		}
+	}
+	p, req, owner := mfaDeletionPreparationFixture(t)
+	req.Proof.Proof.Method = "otp"
+	if _, err := p.Prepare(t.Context(), req); !errors.Is(err, organization.ErrForbidden) || owner.writes != 0 {
+		t.Fatal("an OTP delete proof prepared deletion", err)
 	}
 }
