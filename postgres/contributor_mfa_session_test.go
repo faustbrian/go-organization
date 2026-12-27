@@ -250,3 +250,27 @@ func TestOriginalOrganizationSessionAdmissionSelectsTOTPOnlyWhenSelected(t *test
 		t.Fatal("recovery-code session entered organization selection")
 	}
 }
+
+func TestDeletionPrimariesFollowMFAPassword(t *testing.T) {
+	password, other := &passwordpg.ActionPrimarySource{}, &passwordpg.ActionPrimarySource{}
+	if !validDeletionPrimaries(false, DeletionPlanConfig{Primary: password}) {
+		t.Fatal("a single-factor graph refused its password proof")
+	}
+	for name, c := range map[string]struct {
+		mfa    bool
+		config DeletionPlanConfig
+	}{
+		"no password proof":              {false, DeletionPlanConfig{}},
+		"MFAPassword without TOTP":       {true, DeletionPlanConfig{Primary: password}},
+		"TOTP without MFAPassword":       {false, DeletionPlanConfig{Primary: password, TOTPPrimary: other}},
+		"TOTP profile not a TOTP source": {true, DeletionPlanConfig{Primary: password, TOTPPrimary: other}},
+	} {
+		if validDeletionPrimaries(c.mfa, c.config) {
+			t.Fatal("deletion primaries accepted", name)
+		}
+	}
+	selected := DeletionPlanConfig{Primary: password, TOTPPrimary: other}
+	if selected.deletionPrimary(false) != password || selected.deletionPrimary(true) != other {
+		t.Fatal("the delete proof profile does not follow the actor's factor state")
+	}
+}

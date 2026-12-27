@@ -157,16 +157,20 @@ func (a *deletionAdmissionInvocation) prepare(ctx context.Context, service *Serv
 		return PreparedCommand{}, organization.ErrForbidden
 	}
 	core := service.config.Core
-	primary, err := a.owner.config.Primary.Prepare(ctx, passwordpg.ActionPrimaryRequest{TenantID: in.Binding.TenantID, CommandID: in.Binding.CommandID, RecordID: in.Binding.RecordID, Session: in.Authentication.Bearer, Proof: in.Proof, Caller: transferCaller(in.Binding, core.Clock.Now())})
-	if err != nil {
-		return PreparedCommand{}, storageError(ctx, err)
-	}
+	// The actor's factor state selects the profile: a TOTP-enrolled owner
+	// proves freshness with the delete-bound TOTP step-up, others with a
+	// password proof. Each profile admits only its own session kind.
 	version, enrolled, err := mfapg.ReadPasswordSigninFactors(ctx, service.participant.repository.pool, in.Binding.TenantID, in.Binding.UserID, core.MaximumDuration)
 	if err != nil {
 		return PreparedCommand{}, storageError(ctx, err)
 	}
-	if enrolled || version == 0 {
+	source := a.owner.config.deletionPrimary(enrolled)
+	if source == nil || version == 0 {
 		return PreparedCommand{}, organization.ErrForbidden
+	}
+	primary, err := source.Prepare(ctx, passwordpg.ActionPrimaryRequest{TenantID: in.Binding.TenantID, CommandID: in.Binding.CommandID, RecordID: in.Binding.RecordID, Session: in.Authentication.Bearer, Proof: in.Proof, Caller: transferCaller(in.Binding, core.Clock.Now())})
+	if err != nil {
+		return PreparedCommand{}, storageError(ctx, err)
 	}
 	spec, err := in.Plan.Spec()
 	if err != nil {
@@ -217,10 +221,14 @@ func (p *Contributor) decodeDeletionAdmission(command identity.Command, spec ide
 }
 
 func (p *Contributor) restoreDeletion(ctx context.Context, c nativeCommand, command identity.Command) (passwordpg.ActionPrimaryAdmission, error) {
-	if p.deletionAdmission == nil || p.deletionAdmission.owner == nil || p.deletionAdmission.owner.config.Primary == nil {
+	if p.deletionAdmission == nil || p.deletionAdmission.owner == nil {
 		return passwordpg.ActionPrimaryAdmission{}, identity.ForbiddenError{}
 	}
-	return p.deletionAdmission.owner.config.Primary.RestoreCommand(ctx, command, transferCaller(c.spec.Binding, c.originalTime()), session.CSRFToken{})
+	primary := p.deletionAdmission.owner.config.deletionPrimary(c.original.MFAAuthentication() != (session.MFAAuthentication{}))
+	if primary == nil {
+		return passwordpg.ActionPrimaryAdmission{}, identity.ForbiddenError{}
+	}
+	return primary.RestoreCommand(ctx, command, transferCaller(c.spec.Binding, c.originalTime()), session.CSRFToken{})
 }
 
 // admitDeletion runs inside the deletion Work after the shared admission. It

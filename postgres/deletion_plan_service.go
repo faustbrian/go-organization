@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	mfapg "github.com/faustbrian/go-identity/mfa/postgres"
 	"reflect"
 	"slices"
 	"strconv"
@@ -29,6 +30,31 @@ import (
 type DeletionPlanConfig struct {
 	Profile organization.DeletionPreparationConfig
 	Primary *passwordpg.ActionPrimarySource
+	// TOTPPrimary is the TOTP-enrolled owner's delete proof: a one-use,
+	// action-bound TOTP step-up, as for archive and restore. It is required
+	// exactly when the contributor admits password/TOTP sessions
+	// (ContributorConfig.MFAPassword) and must match the delete action and
+	// Profile.ProofAudience.
+	TOTPPrimary *passwordpg.ActionPrimarySource
+}
+
+// validDeletionPrimaries requires a password Primary, and a TOTPPrimary that
+// is a TOTP source for the delete action and audience exactly when the
+// contributor admits password/TOTP sessions.
+func validDeletionPrimaries(mfa bool, c DeletionPlanConfig) bool {
+	if c.Primary == nil || c.Primary.TOTP() || mfa != (c.TOTPPrimary != nil) {
+		return false
+	}
+	return c.TOTPPrimary == nil || c.TOTPPrimary.TOTP() && c.TOTPPrimary.Matches(string(organization.Delete), c.Profile.ProofAudience)
+}
+
+// deletionPrimary selects the delete proof profile for the actor's factor
+// state: the TOTP step-up for a TOTP-enrolled owner, else the password proof.
+func (c DeletionPlanConfig) deletionPrimary(enrolled bool) *passwordpg.ActionPrimarySource {
+	if enrolled {
+		return c.TOTPPrimary
+	}
+	return c.Primary
 }
 
 // DeletionPlanRequest selects one original scoped request and plan generation.
@@ -112,6 +138,9 @@ func deletionPlanConfigured(source *OperationService, c DeletionPlanConfig) (*op
 	}
 	state := source.state()
 	if state == nil || state.source == nil || state.source.participant == nil || state.source.participant.config.Lifecycle.Version != 1 {
+		return nil, organization.ErrInvalidInput
+	}
+	if !validDeletionPrimaries(state.source.participant.config.MFAPassword, c) {
 		return nil, organization.ErrInvalidInput
 	}
 	if _, err := organization.NewDeletionPreparer(state.source.core, unavailableDeletionAdmission{}, c.Profile); err != nil {
@@ -401,11 +430,26 @@ func (p *deletionPlanInvocation) prepare(ctx context.Context, b kernel.RequestKe
 	deletion := organization.Delete.Descriptor()
 	check := binding
 	check.OperationID, check.SchemaID, check.SchemaVersion = deletion.OperationID, deletion.SchemaID, deletion.SchemaVersion
-	primary, err := p.owner.config.Primary.Prepare(ctx, passwordpg.ActionPrimaryRequest{TenantID: check.TenantID, CommandID: check.CommandID, RecordID: check.RecordID, Session: p.request.Authentication.Bearer, Proof: p.request.Proof, Caller: transferCaller(check, core.Clock.Now())})
+	version, enrolled, err := mfapg.ReadPasswordSigninFactors(ctx, p.service.participant.repository.pool, check.TenantID, actor, core.MaximumDuration)
+	if err != nil {
+		return nil, storageError(ctx, err)
+	}
+	source := p.owner.config.deletionPrimary(enrolled)
+	if source == nil || version == 0 {
+		return nil, organization.ErrForbidden
+	}
+	primary, err := source.Prepare(ctx, passwordpg.ActionPrimaryRequest{TenantID: check.TenantID, CommandID: check.CommandID, RecordID: check.RecordID, Session: p.request.Authentication.Bearer, Proof: p.request.Proof, Caller: transferCaller(check, core.Clock.Now())})
 	if err != nil {
 		return nil, operationError(ctx, err)
 	}
-	if _, err = primary.Command(check, nil); err != nil {
+	var factors []identity.FeatureField
+	if enrolled {
+		factors = []identity.FeatureField{
+			{Name: "action-primary.actor-factor-version", Value: identity.FeatureValue{Kind: identity.FeatureUint64, Uint64: version}},
+			{Name: "action-primary.target-factor-version", Value: identity.FeatureValue{Kind: identity.FeatureUint64, Uint64: version}},
+		}
+	}
+	if _, err = primary.Command(check, factors); err != nil {
 		return nil, operationError(ctx, err)
 	}
 	var archivedAt time.Time

@@ -259,8 +259,11 @@ func (p *DeletionPreparer) validProof(observed session.GetResult, proof auth.Rea
 	if err != nil || !lifetime.Fresh {
 		return false
 	}
+	// As for archive and restore: a single-factor password session proves
+	// with a password proof, and a completed password/TOTP session (with
+	// MFAPassword) with a TOTP step-up whose purpose is the delete action.
 	b, err := observed.Session.Bindings()
-	return err == nil && proof.Proof.Method == "password" && proof.Proof.Assurance == auth.AssuranceSingleFactor && proof.Validate(auth.ReauthenticationUse{ProofUse: auth.ProofUse{Tenant: string(b.TenantID), Subject: string(b.UserID), Purpose: "identity.password.verify", Audience: p.config.ProofAudience, Now: now}, SessionID: b.SessionID, SessionVersion: b.Version, Action: string(Delete), MaximumAge: 15 * time.Minute}) == nil
+	return err == nil && p.core.freshActionProof(observed.Session, b, proof, Delete, p.config.ProofAudience, now)
 }
 
 // Format prevents credential, signed-proof and correlated intent diagnostics.

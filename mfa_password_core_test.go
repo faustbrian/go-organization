@@ -159,3 +159,106 @@ func TestCoreServiceRefusesOtherSessionProfilesEvenWhenSelected(t *testing.T) {
 		})
 	}
 }
+
+// mfaDeletionPreparationFixture prepares the policy fixture's archived
+// organization for deletion through a core Service that authenticates a
+// completed password/TOTP session, with a TOTP step-up for delete.
+func mfaDeletionPreparationFixture(t *testing.T) (*organization.DeletionPreparer, organization.DeletionPrepareRequest, *policyOwner) {
+	t.Helper()
+	s, read, owner := mfaPasswordCoreFixture(t, "totp", true)
+	now := time.Date(2026, 10, 18, 12, 0, 1, 0, time.UTC)
+	key, err := organization.NewCascadeID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var consumers []organization.DeletionConsumerContract
+	for _, id := range organization.OrganizationDeletionConsumers() {
+		consumers = append(consumers, organization.NewDeletionConsumerContract(id, 1))
+	}
+	view := owner.view.Organization
+	plan, err := organization.NewDeletionPlan(organization.DeletionPlanSpec{Key: organization.DeletionPlanKey{TenantID: view.TenantID, OrganizationID: view.ID, CascadeID: key, Generation: 1}, OrganizationVersion: view.Version, ProfileVersion: 1, ArchivedAt: now.Add(-organization.DeletionRestoreWindow), ConsumerManifestVersion: "organization-delete-v1", Consumers: consumers})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.view.Organization.Active = false
+	hold := organization.OrganizationHoldRecord{TenantID: view.TenantID, OrganizationID: view.ID, OrganizationVersion: view.Version, Version: 1, State: organization.OrganizationHoldUnheld}
+	reader := &deletionPlanReader{observation: organization.DeletionPlanObservation{Plan: plan, Organization: owner.view.Organization, Actor: owner.view.Actor, OwnerCount: owner.view.OwnerCount, State: organization.LifecycleArchived, Hold: hold}}
+	p, err := organization.NewDeletionPreparer(s, reader, organization.DeletionPreparationConfig{Version: 1, ProofAudience: "organization-action", ConsumerManifestVersion: "organization-delete-v1", Consumers: consumers})
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, err := identity.NewCommandID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued := now.Add(-time.Second)
+	proof := authentication.ReauthenticationProof{Proof: authentication.Proof{ID: "abcdefghijklmnopqrstuv", Tenant: string(view.TenantID), Subject: "actor", Method: "totp", Assurance: authentication.AssuranceMultiFactor, Purpose: authentication.Purpose(organization.Delete), Audience: "organization-action", IssuedAt: issued, ExpiresAt: issued.Add(5 * time.Minute)}, SessionID: "session-a", SessionVersion: 1, Action: string(organization.Delete)}
+	spec, _ := plan.Spec()
+	return p, organization.DeletionPrepareRequest{Authentication: read.Authentication, CommandID: command, Key: spec.Key, OrganizationVersion: view.Version, PlanDigest: plan.Digest(), Reason: "organization-closure", CorrelationID: "deletion", Proof: proof}, owner
+}
+
+func TestDeletionPreparationAdmitsTOTPStepUpForPasswordMFASessions(t *testing.T) {
+	p, req, owner := mfaDeletionPreparationFixture(t)
+	prepared, err := p.Prepare(t.Context(), req)
+	if err != nil {
+		t.Fatal("a password/TOTP owner could not prepare deletion with a delete step-up", err)
+	}
+	if in, err := prepared.Input(); err != nil || in.Proof != req.Proof || owner.writes != 0 {
+		t.Fatal("step-up preparation changed proof custody or wrote", err)
+	}
+	for name, change := range map[string]func(*organization.DeletionPrepareRequest){
+		"password proof": func(r *organization.DeletionPrepareRequest) {
+			r.Proof.Proof.Method, r.Proof.Proof.Assurance, r.Proof.Proof.Purpose = "password", authentication.AssuranceSingleFactor, "identity.password.verify"
+		},
+		"archive step-up": func(r *organization.DeletionPrepareRequest) {
+			r.Proof.Proof.Purpose = authentication.Purpose(organization.Archive)
+		},
+		"single-factor totp": func(r *organization.DeletionPrepareRequest) {
+			r.Proof.Proof.Assurance = authentication.AssuranceSingleFactor
+		},
+		"step-up for another action": func(r *organization.DeletionPrepareRequest) { r.Proof.Action = string(organization.Archive) },
+		"restore step-up": func(r *organization.DeletionPrepareRequest) {
+			r.Proof.Proof.Purpose = authentication.Purpose(organization.Restore)
+		},
+		"another subject": func(r *organization.DeletionPrepareRequest) { r.Proof.Proof.Subject = "target" },
+		"another tenant":  func(r *organization.DeletionPrepareRequest) { r.Proof.Proof.Tenant = "tenant-b" },
+		"another session": func(r *organization.DeletionPrepareRequest) { r.Proof.SessionID = "session-b" },
+		"stale proof": func(r *organization.DeletionPrepareRequest) {
+			r.Proof.Proof.IssuedAt = r.Proof.Proof.IssuedAt.Add(-15 * time.Minute)
+			r.Proof.Proof.ExpiresAt = r.Proof.Proof.IssuedAt.Add(20 * time.Minute)
+		},
+		"expired proof": func(r *organization.DeletionPrepareRequest) {
+			r.Proof.Proof.IssuedAt = r.Proof.Proof.IssuedAt.Add(-5 * time.Minute)
+			r.Proof.Proof.ExpiresAt = r.Proof.Proof.IssuedAt.Add(5 * time.Minute)
+		},
+		"other audience": func(r *organization.DeletionPrepareRequest) { r.Proof.Proof.Audience = "other" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, req, owner := mfaDeletionPreparationFixture(t)
+			change(&req)
+			if _, err := p.Prepare(t.Context(), req); !errors.Is(err, organization.ErrForbidden) || owner.writes != 0 {
+				t.Fatal("a password/TOTP owner prepared deletion with the wrong proof", err)
+			}
+		})
+	}
+}
+
+// TestDeletionPreparationBindsTOTPStepUpToThePlannedOrganization proves a
+// delete step-up carries no organization of its own: the request is bound
+// to the cited plan's organization, so another organization is refused.
+func TestDeletionPreparationBindsTOTPStepUpToThePlannedOrganization(t *testing.T) {
+	p, req, owner := mfaDeletionPreparationFixture(t)
+	req.Key.OrganizationID = "other-org"
+	if _, err := p.Prepare(t.Context(), req); !errors.Is(err, organization.ErrForbidden) || owner.writes != 0 {
+		t.Fatal("a delete step-up prepared deletion of another organization", err)
+	}
+}
+
+func TestDeletionPreparationRefusesTOTPStepUpForSingleFactorSessions(t *testing.T) {
+	p, req, _, owner, _, at := deletionPreparationFixture(t)
+	req.Proof.Proof.Method, req.Proof.Proof.Assurance, req.Proof.Proof.Purpose = "totp", authentication.AssuranceMultiFactor, authentication.Purpose(organization.Delete)
+	req.Proof.Proof.IssuedAt, req.Proof.Proof.ExpiresAt = at.now.Add(-time.Second), at.now.Add(5*time.Minute)
+	if _, err := p.Prepare(t.Context(), req); !errors.Is(err, organization.ErrForbidden) || owner.writes != 0 {
+		t.Fatal("a single-factor session prepared deletion with a TOTP step-up", err)
+	}
+}
