@@ -3,9 +3,10 @@
 ## Unreleased
 
 - Add `ContributorConfig.ArchiveOTPPrimary`, `RestoreOTPPrimary` and
-  `OwnerTransferOTPPrimary`: with `MFAPassword` and the operation's TOTP
-  profile, an OTP-enrolled owner archives, restores or transfers ownership
-  with an action-bound OTP step-up proof. An MFA-enrolled owner's command
+  `OwnerTransferOTPPrimary`: with `MFAPassword`, an OTP-enrolled owner
+  archives, restores or transfers ownership with an action-bound OTP
+  step-up proof. With `MFAPassword` each of these operations needs a TOTP
+  or an OTP profile. An MFA-enrolled owner's command
   now uses the profile of its proof's factor kind, at preparation and when
   restored, and a kind without a profile is refused, never another. These
   actions now admit sessions completed by TOTP, OTP or a security key and

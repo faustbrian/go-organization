@@ -52,10 +52,12 @@ func requireActorSessionFactor(ctx context.Context, w kernel.Work, owner kernel.
 }
 
 // mfaPasswordProfileConflict reports MFAPassword combined with a profile that
-// stays single-factor: owner transfer or lifecycle without their TOTP
-// profiles. Active organization and active team admit password/TOTP sessions.
+// stays single-factor: owner transfer or lifecycle without a TOTP or OTP
+// profile for each operation. Active organization and active team admit
+// password/MFA sessions.
 func mfaPasswordProfileConflict(c ContributorConfig) bool {
-	return c.MFAPassword && (c.OwnerTransferPrimary != nil && c.OwnerTransferTOTPPrimary == nil || c.Lifecycle.Version != 0 && (c.ArchiveTOTPPrimary == nil || c.RestoreTOTPPrimary == nil))
+	none := func(totp, otp *passwordpg.ActionPrimarySource) bool { return totp == nil && otp == nil }
+	return c.MFAPassword && (c.OwnerTransferPrimary != nil && none(c.OwnerTransferTOTPPrimary, c.OwnerTransferOTPPrimary) || c.Lifecycle.Version != 0 && (none(c.ArchiveTOTPPrimary, c.ArchiveOTPPrimary) || none(c.RestoreTOTPPrimary, c.RestoreOTPPrimary)))
 }
 
 // originalOrganizationSessionAdmission derives the original expectations of a
@@ -74,27 +76,26 @@ func originalOrganizationSessionAdmission(c ContributorConfig, record session.Se
 }
 
 // validTOTPPrimaries requires each TOTP profile to be a TOTP source, and each
-// OTP profile an OTP source beside the operation's TOTP profile, for its
-// exact operation and audience, beside its password profile, with
-// MFAPassword.
+// OTP profile an OTP source, for its exact operation and audience, beside
+// its password profile, with MFAPassword.
 func validTOTPPrimaries(c ContributorConfig) bool {
 	for _, p := range []struct {
-		factor, totp, password *passwordpg.ActionPrimarySource
-		method                 string
-		op                     organization.Operation
-		audience               string
+		factor, password *passwordpg.ActionPrimarySource
+		method           string
+		op               organization.Operation
+		audience         string
 	}{
-		{c.ArchiveTOTPPrimary, c.ArchiveTOTPPrimary, c.ArchivePrimary, "totp", organization.Archive, c.Lifecycle.ProofAudience},
-		{c.RestoreTOTPPrimary, c.RestoreTOTPPrimary, c.RestorePrimary, "totp", organization.Restore, c.Lifecycle.ProofAudience},
-		{c.OwnerTransferTOTPPrimary, c.OwnerTransferTOTPPrimary, c.OwnerTransferPrimary, "totp", organization.OwnerTransfer, ""},
-		{c.ArchiveOTPPrimary, c.ArchiveTOTPPrimary, c.ArchivePrimary, "otp", organization.Archive, c.Lifecycle.ProofAudience},
-		{c.RestoreOTPPrimary, c.RestoreTOTPPrimary, c.RestorePrimary, "otp", organization.Restore, c.Lifecycle.ProofAudience},
-		{c.OwnerTransferOTPPrimary, c.OwnerTransferTOTPPrimary, c.OwnerTransferPrimary, "otp", organization.OwnerTransfer, ""},
+		{c.ArchiveTOTPPrimary, c.ArchivePrimary, "totp", organization.Archive, c.Lifecycle.ProofAudience},
+		{c.RestoreTOTPPrimary, c.RestorePrimary, "totp", organization.Restore, c.Lifecycle.ProofAudience},
+		{c.OwnerTransferTOTPPrimary, c.OwnerTransferPrimary, "totp", organization.OwnerTransfer, ""},
+		{c.ArchiveOTPPrimary, c.ArchivePrimary, "otp", organization.Archive, c.Lifecycle.ProofAudience},
+		{c.RestoreOTPPrimary, c.RestorePrimary, "otp", organization.Restore, c.Lifecycle.ProofAudience},
+		{c.OwnerTransferOTPPrimary, c.OwnerTransferPrimary, "otp", organization.OwnerTransfer, ""},
 	} {
 		if p.factor == nil {
 			continue
 		}
-		if !c.MFAPassword || p.password == nil || p.totp == nil || p.factor.FactorMethod() != p.method || p.password.TOTP() {
+		if !c.MFAPassword || p.password == nil || p.factor.FactorMethod() != p.method || p.password.TOTP() {
 			return false
 		}
 		if p.op != organization.OwnerTransfer && !p.factor.Matches(string(p.op), p.audience) {

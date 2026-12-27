@@ -215,11 +215,15 @@ func TestMFAPasswordAdmitsTOTPOwnerProfiles(t *testing.T) {
 	if !validTOTPPrimaries(ContributorConfig{}) {
 		t.Fatal("no TOTP profile was refused")
 	}
-	// An OTP profile needs the operation's TOTP and password profiles and
-	// MFAPassword, and must be a genuine OTP source.
+	// An OTP profile needs the operation's password profile and MFAPassword,
+	// and must be a genuine OTP source; an OTP profile alone satisfies
+	// MFAPassword.
+	if mfaPasswordProfileConflict(ContributorConfig{MFAPassword: true, OwnerTransferPrimary: password, OwnerTransferOTPPrimary: totp}) || mfaPasswordProfileConflict(ContributorConfig{MFAPassword: true, Lifecycle: organization.LifecycleConfig{Version: 1}, ArchiveOTPPrimary: totp, RestoreTOTPPrimary: totp}) {
+		t.Fatal("an owner profile with only its OTP profile was refused")
+	}
 	for name, c := range map[string]ContributorConfig{
 		"OTP without MFAPassword": {OwnerTransferPrimary: password, OwnerTransferTOTPPrimary: totp, OwnerTransferOTPPrimary: totp},
-		"OTP without TOTP":        {MFAPassword: true, OwnerTransferPrimary: password, OwnerTransferOTPPrimary: totp},
+		"OTP without password":    {MFAPassword: true, OwnerTransferOTPPrimary: totp},
 		"OTP not an OTP source":   {MFAPassword: true, OwnerTransferPrimary: password, OwnerTransferTOTPPrimary: totp, OwnerTransferOTPPrimary: totp},
 		"lifecycle OTP alone":     {MFAPassword: true, ArchivePrimary: password, ArchiveOTPPrimary: totp},
 	} {
