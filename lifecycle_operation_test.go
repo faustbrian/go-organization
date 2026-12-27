@@ -199,6 +199,18 @@ func FuzzLifecycleOperationRequestBoundary(f *testing.F) {
 	})
 }
 
+func TestLifecycleOperationRequestAdmitsOTPStepUpProofShape(t *testing.T) {
+	r := lifecycleOperationRequest(t)
+	r.Proof.Proof.Method, r.Proof.Proof.Assurance, r.Proof.Proof.Purpose = "otp", proofauthentication.AssuranceMultiFactor, proofauthentication.Purpose(organization.Archive)
+	if err := r.Validate(); err != nil {
+		t.Fatal("an archive OTP step-up proof shape was rejected", err)
+	}
+	r.Proof.Proof.Assurance = proofauthentication.AssuranceSingleFactor
+	if r.Validate() == nil {
+		t.Fatal("a single-factor OTP proof shape was accepted")
+	}
+}
+
 func TestLifecycleOperationRequestAdmitsTOTPStepUpProofShape(t *testing.T) {
 	r := lifecycleOperationRequest(t)
 	r.Proof.Proof.Method, r.Proof.Proof.Assurance, r.Proof.Proof.Purpose = "totp", proofauthentication.AssuranceMultiFactor, proofauthentication.Purpose(organization.Archive)
@@ -214,6 +226,8 @@ func TestLifecycleOperationRequestAdmitsTOTPStepUpProofShape(t *testing.T) {
 		},
 		"password with action": func(r *organization.LifecycleOperationRequest) { r.Proof.Proof.Method = "password" },
 		"totp with verify":     func(r *organization.LifecycleOperationRequest) { r.Proof.Proof.Purpose = "identity.password.verify" },
+		"security-key proof":   func(r *organization.LifecycleOperationRequest) { r.Proof.Proof.Method = "security-key" },
+		"recovery-code proof":  func(r *organization.LifecycleOperationRequest) { r.Proof.Proof.Method = "recovery-code" },
 	} {
 		candidate := r
 		change(&candidate)

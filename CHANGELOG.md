@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A completed password/MFA session (TOTP, OTP or security key, with
+  `MFAPassword`) may present a TOTP or an OTP step-up proof for archive,
+  restore and owner transfer; the proof's kind selects the native profile.
+  Deletion shares this rule; its OTP native profile is not selected yet, so
+  an OTP deletion proof is refused by the native owner.
+
 - `DeletionPreparer` admits a completed password/TOTP session's delete-bound
   TOTP step-up (multi-factor, purpose `identity.organization.delete`) when
   `MFAPassword` is selected, using the same owner action proof rule as
