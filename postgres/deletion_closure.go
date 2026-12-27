@@ -40,6 +40,63 @@ type DeletionClosureConfig struct {
 	// the audit acknowledgement commits with the closure. A refusal aborts
 	// the Work and the deletion stays pending.
 	Audit DeletionAuditAcknowledger
+	// ConsumerKeys holds each consumer's own evidence keys, the current one
+	// and every retained one, by consumer ID. An acknowledgement is recorded
+	// only when it verifies under one of its own consumer's keys, so no
+	// consumer can seal another's settlement. Every consumer that
+	// acknowledges, the local ones and audit included, needs its keys here,
+	// and no key may belong to two consumers.
+	ConsumerKeys map[string][]identity.LifecycleAcknowledgementEvidenceKey
+}
+
+// maximumConsumerKeys bounds the keys one consumer retains.
+const maximumConsumerKeys = 64
+
+// validConsumerKeys requires at least one nonzero key per named consumer, at
+// most maximumConsumerKeys each, and no key shared between or repeated
+// within consumers.
+func validConsumerKeys(keys map[string][]identity.LifecycleAcknowledgementEvidenceKey) bool {
+	if len(keys) == 0 {
+		return false
+	}
+	seen := map[identity.LifecycleAcknowledgementEvidenceKey]bool{}
+	for consumer, list := range keys {
+		if !scope(consumer) || len(list) == 0 || len(list) > maximumConsumerKeys {
+			return false
+		}
+		for _, key := range list {
+			if key == (identity.LifecycleAcknowledgementEvidenceKey{}) || seen[key] {
+				return false
+			}
+			seen[key] = true
+		}
+	}
+	return true
+}
+
+// holds reports whether key is one of consumer's own keys.
+func (c DeletionClosureConfig) holds(consumer string, key identity.LifecycleAcknowledgementEvidenceKey) bool {
+	for _, own := range c.ConsumerKeys[consumer] {
+		if own == key {
+			return true
+		}
+	}
+	return false
+}
+
+// sealedByConsumer reports whether ack verifies under one of its own
+// consumer's keys.
+func (c DeletionClosureConfig) sealedByConsumer(ack identity.LifecycleAcknowledgementV1) bool {
+	wire, err := ack.MarshalBinary()
+	if err != nil {
+		return false
+	}
+	for _, key := range c.ConsumerKeys[ack.Record().ConsumerID] {
+		if _, err := identity.ParseLifecycleAcknowledgementV1(wire, key); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // DeletionAuditInput is what the closure proved about the cascade for the
@@ -56,8 +113,9 @@ type DeletionAuditInput struct {
 
 // DeletionAuditAcknowledger proves the admission's retained audit inside the
 // closure Work, run by owner for command, and returns audit's sealed
-// acknowledgement. A retry of the same cascade generation must return the
-// same acknowledgement without writing again.
+// acknowledgement, sealed with one of the "audit" ConsumerKeys; another key
+// aborts the closure Work as forbidden. A retry of the same cascade
+// generation must return the same acknowledgement without writing again.
 type DeletionAuditAcknowledger func(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, command identity.Command, in DeletionAuditInput) (identity.LifecycleAcknowledgementV1, error)
 
 // DeletionClosureService records consumer acknowledgements of admitted
@@ -68,11 +126,22 @@ type DeletionClosureService struct {
 	config     DeletionClosureConfig
 }
 
-// NewDeletionClosureService validates the reconciler without IO.
+// NewDeletionClosureService validates the reconciler without IO and keeps its
+// own copy of ConsumerKeys. Missing, empty or zero keys, more than 64 keys
+// for one consumer, the same key (version and material) under two consumers
+// or twice under one, or an Audit port without "audit" keys is invalid
+// input. Equal material under different versions cannot be detected here:
+// giving each consumer distinct key material is the deployment's duty.
 func NewDeletionClosureService(source *OperationService, c DeletionClosureConfig) (*DeletionClosureService, error) {
-	if source == nil || source.state == nil || !scope(string(c.ActorID)) || c.Authorization == nil {
+	if source == nil || source.state == nil || !scope(string(c.ActorID)) || c.Authorization == nil || !validConsumerKeys(c.ConsumerKeys) ||
+		c.Audit != nil && len(c.ConsumerKeys["audit"]) == 0 {
 		return nil, organization.ErrInvalidInput
 	}
+	keys := make(map[string][]identity.LifecycleAcknowledgementEvidenceKey, len(c.ConsumerKeys))
+	for consumer, list := range c.ConsumerKeys {
+		keys[consumer] = append([]identity.LifecycleAcknowledgementEvidenceKey(nil), list...)
+	}
+	c.ConsumerKeys = keys
 	state := source.state()
 	if state == nil || state.source == nil || state.source.participant == nil || state.source.participant.config.Lifecycle.Version != 1 {
 		return nil, organization.ErrInvalidInput
@@ -85,10 +154,11 @@ func NewDeletionClosureService(source *OperationService, c DeletionClosureConfig
 // pending at exactly the acknowledged ID and generation, unclosed, and planned
 // with this manifest; the consumer and contract version must be in it, and
 // the acknowledgement must name the admission's lifecycle event (see
-// AdmissionEvent). A valid value is authenticated by its seal at
-// construction; the caller's consumer identity is trusted at this Go
-// boundary. A database guard serializes the insert with Close, so an
-// acknowledgement never commits beside a closure that did not count it; it
+// AdmissionEvent). The value must verify under one of its consumer's own
+// ConsumerKeys, else ErrForbidden; this includes an exact duplicate, so keep
+// a retired key listed while its acknowledgements may still be replayed. A
+// database guard serializes the insert with Close, so an acknowledgement
+// never commits beside a closure that did not count it; it
 // holds a share lock on the organization row until the consumer's
 // transaction ends, so keep that transaction short. A REPEATABLE READ
 // consumer that races a closure gets ErrConflict and retries in a new
@@ -97,6 +167,9 @@ func NewDeletionClosureService(source *OperationService, c DeletionClosureConfig
 func (s *DeletionClosureService) Acknowledge(ctx context.Context, tx pgx.Tx, tenant identity.TenantID, org organization.ID, ack identity.LifecycleAcknowledgementV1) error {
 	if ctx == nil || s == nil || tx == nil || !scope(string(tenant)) || !scope(string(org)) || !ack.Valid() {
 		return organization.ErrInvalidInput
+	}
+	if !s.config.sealedByConsumer(ack) {
+		return organization.ErrForbidden
 	}
 	r := ack.Record()
 	// The acknowledgement must name the admission's own lifecycle event. The
@@ -614,10 +687,14 @@ func execIfPresent(ctx context.Context, w kernel.Work, statement string, tenant,
 // the deletion admission already denied every local membership, team and
 // role authority, at the organization version it moved to. Erasure of that
 // data happens at closure. It acknowledges the admission's lifecycle event,
-// sealed with key, in its own transaction.
+// sealed with key, in its own transaction. key must be one of the
+// "organization" ConsumerKeys, else ErrForbidden before any work.
 func (s *DeletionClosureService) AcknowledgeOrganization(ctx context.Context, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64, key identity.LifecycleAcknowledgementEvidenceKey) error {
 	if ctx == nil || s == nil || !scope(string(tenant)) || !scope(string(org)) || generation == 0 {
 		return organization.ErrInvalidInput
+	}
+	if !s.config.holds("organization", key) {
+		return organization.ErrForbidden
 	}
 	core := s.operations.source.config.Core
 	bounded, cancel := context.WithTimeout(ctx, core.MaximumDuration)
@@ -646,9 +723,14 @@ func (s *DeletionClosureService) AcknowledgeOrganization(ctx context.Context, te
 // keep their roles, directory team role grants are not deleted, and nothing
 // is acknowledged, as a held deletion closes archived-held without it. It
 // reports whether grants may remain, in which case the caller calls again.
+// key must be one of the "authorization" ConsumerKeys, else ErrForbidden
+// before any grant is removed.
 func (s *DeletionClosureService) AcknowledgeAuthorization(ctx context.Context, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64, key identity.LifecycleAcknowledgementEvidenceKey, limit int) (remaining bool, err error) {
 	if ctx == nil || s == nil || !scope(string(tenant)) || !scope(string(org)) || generation == 0 || limit < 1 || limit > 1000 {
 		return false, organization.ErrInvalidInput
+	}
+	if !s.config.holds("authorization", key) {
+		return false, organization.ErrForbidden
 	}
 	core := s.operations.source.config.Core
 	bounded, cancel := context.WithTimeout(ctx, core.MaximumDuration)
@@ -883,6 +965,10 @@ WHERE d.tenant_id=$1 AND d.organization_id=$2 AND d.cascade_id=$3 AND d.generati
 		r.EventProfile != identity.LifecycleEventKernelLifecycleSHA256V1 || r.EventID != event || r.Status != identity.LifecycleAcknowledgementApplied {
 		return identity.UnavailableError{}
 	}
+	// The audit acknowledgement must verify under audit's own keys.
+	if !owner.config.sealedByConsumer(ack) {
+		return identity.ForbiddenError{}
+	}
 	_, err = w.Exec(ctx, `INSERT INTO organization.deletion_acknowledgements(tenant_id,organization_id,cascade_id,generation,consumer_id,contract_version,checkpoint,event_profile,event_id,event_schema_major,event_schema_minor,mutation_version,status,limitation_code,occurred_at,evidence_key_version,digest,acknowledged_at)
 VALUES($1,$2,$3,$4::numeric,'audit',$5,$6::numeric,$7,$8,$9,$10,$11::numeric,$12,NULL,$13,$14,$15,clock_timestamp()) ON CONFLICT DO NOTHING`,
 		string(b.TenantID), string(c.org.ID), string(in.cascade), strconv.FormatUint(in.generation, 10), int64(r.ContractVersion), strconv.FormatUint(r.CheckpointVersion, 10),
@@ -897,10 +983,15 @@ VALUES($1,$2,$3,$4::numeric,'audit',$5,$6::numeric,$7,$8,$9,$10,$11::numeric,$12
 // projection's epoch to the deleted organization's frozen archived version
 // and acknowledges applied at that version; the organization must not have
 // changed since. Any other organization holds no entry in that projection,
-// so the consumer is not applicable. It acknowledges once per cascade.
+// so the consumer is not applicable. It acknowledges once per cascade. key
+// must be one of the "authorization/valkey" ConsumerKeys, else ErrForbidden
+// before the projection advances.
 func (s *DeletionClosureService) AcknowledgeAuthorizationCache(ctx context.Context, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64, key identity.LifecycleAcknowledgementEvidenceKey, projection *Repository) error {
 	if ctx == nil || s == nil || projection == nil || !scope(string(tenant)) || !scope(string(org)) || generation == 0 {
 		return organization.ErrInvalidInput
+	}
+	if !s.config.holds("authorization/valkey", key) {
+		return organization.ErrForbidden
 	}
 	version, applicable, err := projection.AdvanceProviderRoleProjectionForDeletion(ctx, tenant, org, cascade, generation)
 	if err != nil {

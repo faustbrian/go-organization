@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Breaking: `DeletionClosureConfig.ConsumerKeys` is required. It names each
+  consumer's own evidence keys (current and retained, at most 64), and
+  `Acknowledge` and the in-Work audit acknowledgement record an
+  acknowledgement only when it verifies under one of its own consumer's
+  keys; another consumer's key is forbidden. `AcknowledgeOrganization`,
+  `AcknowledgeAuthorization` and `AcknowledgeAuthorizationCache` refuse a
+  key not listed under `organization`, `authorization` or
+  `authorization/valkey` as forbidden before any work. A missing, empty or
+  zero key, the same key (version and material) under two consumers, or an
+  `Audit` port without `audit` keys is refused at construction; giving each
+  consumer distinct key material is the deployment's duty.
+
 - `DeletionPlanConfig.TOTPPrimary` selects the delete-bound TOTP step-up
   source for TOTP-enrolled owners. It is required exactly when the
   organization service selects `MFAPassword`, must be a TOTP source for

@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"slices"
@@ -43,7 +44,7 @@ func (p deletionClosePolicy) Decide(ctx context.Context, c authorization.Decisio
 
 func deletionClosureService(t *testing.T, f *ownerFixture, allow bool) *organizationpg.DeletionClosureService {
 	t.Helper()
-	s, err := organizationpg.NewDeletionClosureService(slugNativeOperationService(t, f.service), organizationpg.DeletionClosureConfig{ActorID: deletionReconciler, Authorization: deletionClosePolicy{allow: allow}})
+	s, err := organizationpg.NewDeletionClosureService(slugNativeOperationService(t, f.service), organizationpg.DeletionClosureConfig{ActorID: deletionReconciler, Authorization: deletionClosePolicy{allow: allow}, ConsumerKeys: deletionConsumerKeys()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,13 +63,25 @@ func admittedDeletion(t *testing.T, f *ownerFixture, setup func(string)) (deleti
 	return d, *result.Cascade
 }
 
-var deletionEvidenceKey = func() identity.LifecycleAcknowledgementEvidenceKey {
-	k, err := identity.NewLifecycleAcknowledgementEvidenceKey(1, [32]byte{9})
+// consumerEvidenceKey is the stand-in consumer's own evidence key: each
+// consumer seals with a key no other consumer holds.
+func consumerEvidenceKey(consumer string) identity.LifecycleAcknowledgementEvidenceKey {
+	k, err := identity.NewLifecycleAcknowledgementEvidenceKey(1, sha256.Sum256([]byte("deletion-acknowledgement\x00"+consumer)))
 	if err != nil {
 		panic(err)
 	}
 	return k
-}()
+}
+
+// deletionConsumerKeys gives every catalog consumer, and the stand-in
+// outside the manifest, its own key.
+func deletionConsumerKeys() map[string][]identity.LifecycleAcknowledgementEvidenceKey {
+	keys := map[string][]identity.LifecycleAcknowledgementEvidenceKey{"not-in-manifest": {consumerEvidenceKey("not-in-manifest")}}
+	for _, consumer := range organization.OrganizationDeletionConsumers() {
+		keys[consumer] = []identity.LifecycleAcknowledgementEvidenceKey{consumerEvidenceKey(consumer)}
+	}
+	return keys
+}
 
 func (d deletionCase) acknowledge(t *testing.T, s *organizationpg.DeletionClosureService, cascade organization.LifecycleCascadeResult, consumer string, status identity.LifecycleAcknowledgementStatus, checkpoint uint64) error {
 	t.Helper()
@@ -100,7 +113,7 @@ func (d deletionCase) acknowledgementSpec(t *testing.T, s *organizationpg.Deleti
 
 func (d deletionCase) acknowledgeSpec(t *testing.T, s *organizationpg.DeletionClosureService, spec identity.LifecycleAcknowledgementSpecV1) error {
 	t.Helper()
-	ack, err := identity.SealLifecycleAcknowledgementV1(spec, deletionEvidenceKey)
+	ack, err := identity.SealLifecycleAcknowledgementV1(spec, consumerEvidenceKey(spec.ConsumerID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +243,7 @@ func TestDeletionClosureOfAHeldOrganizationKeepsItArchived(t *testing.T) {
 	d.closureAudit(t, got, "archived-held")
 	// A closed archived-held cascade no longer takes the organization's own
 	// acknowledgement.
-	if err := s.AcknowledgeOrganization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, deletionEvidenceKey); !errors.Is(err, organization.ErrConflict) {
+	if err := s.AcknowledgeOrganization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, consumerEvidenceKey("organization")); !errors.Is(err, organization.ErrConflict) {
 		t.Fatal("an archived-held cascade took the organization's acknowledgement", err)
 	}
 }
@@ -276,14 +289,14 @@ func TestDeletionClosureOrganizationAcknowledgesItsOwnAuthority(t *testing.T) {
 	if got, err := d.close(t, s, cascade); err != nil || got.Status != organization.CascadeDeletionPending {
 		t.Fatal("closed before the organization acknowledged", got.Status, err)
 	}
-	if err := s.AcknowledgeOrganization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, deletionEvidenceKey); err != nil {
+	if err := s.AcknowledgeOrganization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, consumerEvidenceKey("organization")); err != nil {
 		t.Fatal("the organization did not acknowledge its own authority", err)
 	}
 	if acknowledged, err := s.SettledConsumers(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation); err != nil || !slices.Contains(acknowledged, "organization") || !slices.Contains(acknowledged, "audit") {
 		t.Fatal("the acknowledged consumers are not reported", acknowledged, err)
 	}
 	// A retried organization acknowledgement adds no row.
-	if err := s.AcknowledgeOrganization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, deletionEvidenceKey); err != nil {
+	if err := s.AcknowledgeOrganization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, consumerEvidenceKey("organization")); err != nil {
 		t.Fatal("a repeated organization acknowledgement failed", err)
 	}
 	var rows int
@@ -293,7 +306,7 @@ func TestDeletionClosureOrganizationAcknowledgesItsOwnAuthority(t *testing.T) {
 	if got, err := d.close(t, s, cascade); err != nil || got.Status != organization.CascadeDeleted {
 		t.Fatal("closure after every acknowledgement failed", got.Status, err)
 	}
-	if err := s.AcknowledgeOrganization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, deletionEvidenceKey); !errors.Is(err, organization.ErrConflict) {
+	if err := s.AcknowledgeOrganization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, consumerEvidenceKey("organization")); !errors.Is(err, organization.ErrConflict) {
 		t.Fatal("the organization acknowledged after closure", err)
 	}
 }
@@ -543,7 +556,7 @@ func TestDeletionClosureRefusesARepeatableReadAcknowledgementAfterClosure(t *tes
 	d, cascade := admittedDeletion(t, f, nil)
 	s := deletionClosureService(t, f, true)
 	spec := d.acknowledgementSpec(t, s, cascade, "audit", identity.LifecycleAcknowledgementApplied, 7)
-	ack, err := identity.SealLifecycleAcknowledgementV1(spec, deletionEvidenceKey)
+	ack, err := identity.SealLifecycleAcknowledgementV1(spec, consumerEvidenceKey(spec.ConsumerID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -595,7 +608,7 @@ func TestDeletionClosureOrganizationAcknowledgesOnceUnderConcurrency(t *testing.
 	errs := make(chan error, 2)
 	for range 2 {
 		go func() {
-			errs <- s.AcknowledgeOrganization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, deletionEvidenceKey)
+			errs <- s.AcknowledgeOrganization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, consumerEvidenceKey("organization"))
 		}()
 	}
 	deadline := time.Now().Add(10 * time.Second)
@@ -672,6 +685,11 @@ func TestDeletionClosureAuthorizationRemovesBindingsInBatchesThenAcknowledges(t 
 		}
 		return []int{roles, teamRoles, custom, provider, directory, directoryTeam}
 	}
+	// Another consumer's key is forbidden before any grant is removed.
+	seeded := live()
+	if _, err := s.AcknowledgeAuthorization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, consumerEvidenceKey("organization"), 1000); !errors.Is(err, organization.ErrForbidden) || !slices.Equal(live(), seeded) {
+		t.Fatal("a foreign key removed grants or was not forbidden", err, live(), seeded)
+	}
 	active := func() (bindings, acks int) {
 		t.Helper()
 		if err := f.pool.Raw().QueryRow(f.ctx, `SELECT (SELECT count(*)::int FROM organization.role_bindings WHERE tenant_id=$1 AND state='active')+(SELECT count(*)::int FROM organization.team_role_bindings WHERE tenant_id=$1 AND state='active'),
@@ -681,7 +699,7 @@ func TestDeletionClosureAuthorizationRemovesBindingsInBatchesThenAcknowledges(t 
 		return
 	}
 	acknowledge := func(limit int) (bool, error) {
-		return s.AcknowledgeAuthorization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, deletionEvidenceKey, limit)
+		return s.AcknowledgeAuthorization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, consumerEvidenceKey("authorization"), limit)
 	}
 	for _, limit := range []int{0, 1001} {
 		if _, err := acknowledge(limit); !errors.Is(err, organization.ErrInvalidInput) {
@@ -858,7 +876,7 @@ func proveAuthorizationOnlyRevokes(t *testing.T, hold string) {
 			}
 		}
 	}
-	remaining, err := s.AcknowledgeAuthorization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, deletionEvidenceKey, 1000)
+	remaining, err := s.AcknowledgeAuthorization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, consumerEvidenceKey("authorization"), 1000)
 	if err != nil || remaining {
 		t.Fatal("a held revocation did not finish", remaining, err)
 	}
@@ -952,7 +970,17 @@ func TestDeletionAdmissionKeepsItsCommandBinding(t *testing.T) {
 // closure proved and seals an applied acknowledgement, or refuses.
 type deletionAuditPort struct {
 	refuse bool
+	key    identity.LifecycleAcknowledgementEvidenceKey
 	calls  []organizationpg.DeletionAuditInput
+}
+
+// sealingKey is audit's own key unless the port stands in for a consumer
+// sealing with another key.
+func (p *deletionAuditPort) sealingKey() identity.LifecycleAcknowledgementEvidenceKey {
+	if p.key != (identity.LifecycleAcknowledgementEvidenceKey{}) {
+		return p.key
+	}
+	return consumerEvidenceKey("audit")
 }
 
 func (p *deletionAuditPort) acknowledge(ctx context.Context, w kernel.Work, _ kernel.FeatureExecutionContributor, _ identity.Command, in organizationpg.DeletionAuditInput) (identity.LifecycleAcknowledgementV1, error) {
@@ -966,14 +994,14 @@ func (p *deletionAuditPort) acknowledge(ctx context.Context, w kernel.Work, _ ke
 	}
 	return identity.SealLifecycleAcknowledgementV1(identity.LifecycleAcknowledgementSpecV1{CascadeID: identity.CascadeID(in.CascadeID), Generation: in.Generation, ConsumerID: "audit", ContractVersion: in.ContractVersion,
 		EventProfile: identity.LifecycleEventKernelLifecycleSHA256V1, EventID: in.EventID, EventSchemaMajor: 1, CheckpointVersion: 1, MutationVersion: 1,
-		Status: identity.LifecycleAcknowledgementApplied, OccurredAtMicroseconds: now.UnixMicro()}, deletionEvidenceKey)
+		Status: identity.LifecycleAcknowledgementApplied, OccurredAtMicroseconds: now.UnixMicro()}, p.sealingKey())
 }
 
 func TestDeletionClosureAppliesTheAuditConsumerInItsWork(t *testing.T) {
 	f := deletionAdmissionFixture(t)
 	d, cascade := admittedDeletion(t, f, nil)
 	port := &deletionAuditPort{refuse: true}
-	s, err := organizationpg.NewDeletionClosureService(slugNativeOperationService(t, f.service), organizationpg.DeletionClosureConfig{ActorID: deletionReconciler, Authorization: deletionClosePolicy{allow: true}, Audit: port.acknowledge})
+	s, err := organizationpg.NewDeletionClosureService(slugNativeOperationService(t, f.service), organizationpg.DeletionClosureConfig{ActorID: deletionReconciler, Authorization: deletionClosePolicy{allow: true}, Audit: port.acknowledge, ConsumerKeys: deletionConsumerKeys()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1019,7 +1047,7 @@ func TestDeletionClosureAuditWaitsForTheOtherConsumersAndSkipsAHold(t *testing.T
 	f := deletionAdmissionFixture(t)
 	d, cascade := admittedDeletion(t, f, nil)
 	port := &deletionAuditPort{}
-	s, err := organizationpg.NewDeletionClosureService(slugNativeOperationService(t, f.service), organizationpg.DeletionClosureConfig{ActorID: deletionReconciler, Authorization: deletionClosePolicy{allow: true}, Audit: port.acknowledge})
+	s, err := organizationpg.NewDeletionClosureService(slugNativeOperationService(t, f.service), organizationpg.DeletionClosureConfig{ActorID: deletionReconciler, Authorization: deletionClosePolicy{allow: true}, Audit: port.acknowledge, ConsumerKeys: deletionConsumerKeys()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1080,7 +1108,7 @@ func TestDeletionClosureOfAnAdmissionWithoutAKeptBindingStaysPending(t *testing.
 		}
 	}
 	port := &deletionAuditPort{}
-	s, err := organizationpg.NewDeletionClosureService(slugNativeOperationService(t, f.service), organizationpg.DeletionClosureConfig{ActorID: deletionReconciler, Authorization: deletionClosePolicy{allow: true}, Audit: port.acknowledge})
+	s, err := organizationpg.NewDeletionClosureService(slugNativeOperationService(t, f.service), organizationpg.DeletionClosureConfig{ActorID: deletionReconciler, Authorization: deletionClosePolicy{allow: true}, Audit: port.acknowledge, ConsumerKeys: deletionConsumerKeys()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1118,7 +1146,7 @@ func TestDeletionClosureAuthorizationCacheAdvancesTheDeletedOrganizationsProject
 	d, cascade := admittedDeletion(t, f, nil)
 	s := deletionClosureService(t, f, true)
 	acknowledge := func(repo *organizationpg.Repository) error {
-		return s.AcknowledgeAuthorizationCache(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, deletionEvidenceKey, repo)
+		return s.AcknowledgeAuthorizationCache(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, consumerEvidenceKey("authorization/valkey"), repo)
 	}
 	row := func() (status, checkpoint string, rows int) {
 		t.Helper()
@@ -1126,6 +1154,14 @@ func TestDeletionClosureAuthorizationCacheAdvancesTheDeletedOrganizationsProject
 			t.Fatal(err)
 		}
 		return
+	}
+	// Another consumer's key is forbidden before the projection advances.
+	untouched := &providerRoleProjectionFenceStore{advance: func(context.Context, uint64) (uint64, error) {
+		t.Fatal("a foreign key advanced the projection")
+		return 0, nil
+	}}
+	if err := s.AcknowledgeAuthorizationCache(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, consumerEvidenceKey("authorization"), deletionProjection(t, f, d.tenant, metadataOrganization, untouched)); !errors.Is(err, organization.ErrForbidden) {
+		t.Fatal("a foreign key was not forbidden for the cache consumer", err)
 	}
 	failing := &providerRoleProjectionFenceStore{advance: func(context.Context, uint64) (uint64, error) { return 0, errors.New("transport down") }}
 	if err := acknowledge(deletionProjection(t, f, d.tenant, metadataOrganization, failing)); err == nil {
@@ -1178,11 +1214,136 @@ func TestDeletionClosureAuthorizationCacheOfAnotherOrganizationIsNotApplicable(t
 	d, cascade := admittedDeletion(t, f, nil)
 	s := deletionClosureService(t, f, true)
 	store := &providerRoleProjectionFenceStore{advance: func(_ context.Context, epoch uint64) (uint64, error) { return epoch, nil }}
-	if err := s.AcknowledgeAuthorizationCache(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, deletionEvidenceKey, deletionProjection(t, f, d.tenant, "another-organization", store)); err != nil {
+	if err := s.AcknowledgeAuthorizationCache(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, consumerEvidenceKey("authorization/valkey"), deletionProjection(t, f, d.tenant, "another-organization", store)); err != nil {
 		t.Fatal(err)
 	}
 	var status string
 	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT status FROM organization.deletion_acknowledgements WHERE tenant_id=$1 AND consumer_id='authorization/valkey'`, d.tenant).Scan(&status); err != nil || status != "not-applicable" || len(store.epochs) != 0 {
 		t.Fatal("another organization's projection was not reported not applicable", status, len(store.epochs), err)
+	}
+}
+
+// TestDeletionClosureRefusesAnAcknowledgementSealedWithAnotherConsumersKey
+// proves an acknowledgement is recorded only under its own consumer's key:
+// one sealed by another consumer's key, or by a key no consumer holds, is
+// forbidden and leaves no row.
+func TestDeletionClosureRefusesAnAcknowledgementSealedWithAnotherConsumersKey(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d, cascade := admittedDeletion(t, f, nil)
+	s := deletionClosureService(t, f, true)
+	stranger, err := identity.NewLifecycleAcknowledgementEvidenceKey(1, [32]byte{7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, key := range map[string]identity.LifecycleAcknowledgementEvidenceKey{"another consumer's key": consumerEvidenceKey("organization"), "a key no consumer holds": stranger, "its key at another version": func() identity.LifecycleAcknowledgementEvidenceKey {
+		k, err := identity.NewLifecycleAcknowledgementEvidenceKey(2, sha256.Sum256([]byte("deletion-acknowledgement\x00sso")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}()} {
+		ack, err := identity.SealLifecycleAcknowledgementV1(d.acknowledgementSpec(t, s, cascade, "sso", identity.LifecycleAcknowledgementApplied, 7), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, err := f.pool.Raw().Begin(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = s.Acknowledge(f.ctx, tx, identity.TenantID(d.tenant), metadataOrganization, ack)
+		_ = tx.Rollback(f.ctx)
+		if !errors.Is(err, organization.ErrForbidden) {
+			t.Fatal("an acknowledgement sealed with "+name+" was not forbidden", err)
+		}
+	}
+	if err := s.AcknowledgeOrganization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, consumerEvidenceKey("authorization")); !errors.Is(err, organization.ErrForbidden) {
+		t.Fatal("the organization acknowledged with the authorization consumer's key", err)
+	}
+	var rows int
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT count(*)::int FROM organization.deletion_acknowledgements WHERE tenant_id=$1`, d.tenant).Scan(&rows); err != nil || rows != 0 {
+		t.Fatal("a foreign-key acknowledgement left a row", rows, err)
+	}
+	if err := d.acknowledge(t, s, cascade, "sso", identity.LifecycleAcknowledgementApplied, 7); err != nil {
+		t.Fatal("the consumer's own key was refused", err)
+	}
+}
+
+// TestDeletionClosureRefusesAnAuditAcknowledgementSealedWithAnotherKey proves
+// the in-Work audit acknowledgement verifies under audit's own keys: one
+// sealed by another consumer's key aborts the closure.
+func TestDeletionClosureRefusesAnAuditAcknowledgementSealedWithAnotherKey(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	d, cascade := admittedDeletion(t, f, nil)
+	port := &deletionAuditPort{key: consumerEvidenceKey("organization")}
+	s, err := organizationpg.NewDeletionClosureService(slugNativeOperationService(t, f.service), organizationpg.DeletionClosureConfig{ActorID: deletionReconciler, Authorization: deletionClosePolicy{allow: true}, Audit: port.acknowledge, ConsumerKeys: deletionConsumerKeys()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.acknowledgeAll(t, s, cascade, "audit")
+	if _, err := d.close(t, s, cascade); !errors.Is(err, organization.ErrForbidden) {
+		t.Fatal("an audit acknowledgement under another consumer's key was not forbidden", err)
+	}
+	var state string
+	var closures, audits int
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT (SELECT state FROM organization.organizations WHERE tenant_id=$1),(SELECT count(*)::int FROM organization.deletion_closures WHERE tenant_id=$1),(SELECT count(*)::int FROM organization.deletion_acknowledgements WHERE tenant_id=$1 AND consumer_id='audit')`, d.tenant).Scan(&state, &closures, &audits); err != nil || state != "archived" || closures != 0 || audits != 0 {
+		t.Fatal("a foreign-key audit acknowledgement changed the deletion", state, closures, audits, err)
+	}
+	port.key = identity.LifecycleAcknowledgementEvidenceKey{}
+	if got, err := d.close(t, s, cascade); err != nil || got.Status != organization.CascadeDeleted {
+		t.Fatal("audit's own key did not close the deletion", got.Status, err)
+	}
+}
+
+// TestDeletionClosureRequiresEachConsumersOwnKeys refuses a reconciler
+// without consumer keys, with an empty or zero key, a key two consumers
+// share, a key repeated within one consumer, too many keys, or an audit
+// port without audit's keys.
+func TestDeletionClosureRequiresEachConsumersOwnKeys(t *testing.T) {
+	f := deletionAdmissionFixture(t)
+	operations := slugNativeOperationService(t, f.service)
+	port := &deletionAuditPort{}
+	for name, keys := range map[string]func(map[string][]identity.LifecycleAcknowledgementEvidenceKey){
+		"no keys":       func(k map[string][]identity.LifecycleAcknowledgementEvidenceKey) { clear(k) },
+		"an empty list": func(k map[string][]identity.LifecycleAcknowledgementEvidenceKey) { k["sso"] = nil },
+		"a zero key": func(k map[string][]identity.LifecycleAcknowledgementEvidenceKey) {
+			k["sso"] = []identity.LifecycleAcknowledgementEvidenceKey{{}}
+		},
+		"a shared key": func(k map[string][]identity.LifecycleAcknowledgementEvidenceKey) {
+			k["sso"] = []identity.LifecycleAcknowledgementEvidenceKey{consumerEvidenceKey("scim")}
+		},
+		"a repeated key": func(k map[string][]identity.LifecycleAcknowledgementEvidenceKey) {
+			k["sso"] = append(k["sso"], k["sso"][0])
+		},
+		"an invalid consumer": func(k map[string][]identity.LifecycleAcknowledgementEvidenceKey) {
+			k[""] = []identity.LifecycleAcknowledgementEvidenceKey{consumerEvidenceKey("")}
+		},
+		"too many keys": func(k map[string][]identity.LifecycleAcknowledgementEvidenceKey) {
+			for version := uint32(2); version <= 65; version++ {
+				key, err := identity.NewLifecycleAcknowledgementEvidenceKey(version, [32]byte{byte(version)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				k["sso"] = append(k["sso"], key)
+			}
+		},
+		"audit port without audit's keys": func(k map[string][]identity.LifecycleAcknowledgementEvidenceKey) { delete(k, "audit") },
+	} {
+		selected := deletionConsumerKeys()
+		keys(selected)
+		if _, err := organizationpg.NewDeletionClosureService(operations, organizationpg.DeletionClosureConfig{ActorID: deletionReconciler, Authorization: deletionClosePolicy{allow: true}, Audit: port.acknowledge, ConsumerKeys: selected}); !errors.Is(err, organization.ErrInvalidInput) {
+			t.Fatal("a reconciler was built with "+name, err)
+		}
+	}
+	// The service keeps its own copy: changing the caller's map afterwards
+	// does not change whose key verifies.
+	selected := deletionConsumerKeys()
+	s, err := organizationpg.NewDeletionClosureService(operations, organizationpg.DeletionClosureConfig{ActorID: deletionReconciler, Authorization: deletionClosePolicy{allow: true}, ConsumerKeys: selected})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected["sso"][0] = consumerEvidenceKey("organization")
+	d, cascade := admittedDeletion(t, f, nil)
+	if err := d.acknowledge(t, s, cascade, "sso", identity.LifecycleAcknowledgementApplied, 7); err != nil {
+		t.Fatal("the caller's later change altered the reconciler's keys", err)
 	}
 }
