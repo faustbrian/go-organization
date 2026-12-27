@@ -48,13 +48,14 @@ type ContributorConfig struct {
 	// the same operations (passwordpostgres.NewActionTOTPPrimarySource): a
 	// completed password/TOTP session plus a one-use action-bound TOTP
 	// step-up proof. They require MFAPassword and their password profile;
-	// a command's profile follows its original session.
+	// an MFA-enrolled owner's command uses the profile of its proof's kind.
 	ArchiveTOTPPrimary, RestoreTOTPPrimary, OwnerTransferTOTPPrimary *passwordpg.ActionPrimarySource
 	// ArchiveOTPPrimary, RestoreOTPPrimary and OwnerTransferOTPPrimary
 	// optionally select an OTP-enrolled owner's profile for the same
 	// operations: a one-use action-bound OTP step-up proof
 	// (mfapostgres.NewOrganizationActionOTPFactorSource). They require
-	// MFAPassword and the operation's TOTP profile. An MFA-enrolled owner's
+	// MFAPassword and the operation's password profile; an OTP profile alone
+	// satisfies MFAPassword for its operation. An MFA-enrolled owner's
 	// command uses the profile of its proof's factor kind, never another;
 	// a kind without a profile is refused.
 	ArchiveOTPPrimary, RestoreOTPPrimary, OwnerTransferOTPPrimary *passwordpg.ActionPrimarySource
@@ -62,9 +63,9 @@ type ContributorConfig struct {
 	// security key for every mutation admitted here: Work fences the
 	// session's original factor and generation beside the actor's password
 	// and policy. Single-factor password sessions stay admitted and
-	// recovery-code sessions deny. Owner transfer and lifecycle still need
-	// their TOTP step-up profiles, whose proofs admit password/TOTP sessions
-	// only.
+	// recovery-code sessions deny. Owner transfer and lifecycle need a TOTP
+	// or OTP step-up profile, whose proofs admit any such session. Deletion
+	// admits only password/TOTP sessions with its TOTP profile.
 	MFAPassword bool
 	// ActiveOrganization explicitly enables exact-session password/bearer
 	// selection through the session owner's effect. Install that owner's
@@ -935,6 +936,10 @@ func (p *Contributor) admit(ctx context.Context, w kernel.Work, c nativeCommand,
 			// is fenced by its profile.
 			factor, err := c.original.MFAAuthentication().Bindings()
 			if err != nil {
+				return identity.ForbiddenError{}
+			}
+			// Deletion stays TOTP-only until its OTP profile exists.
+			if c.deletion != nil && factor.Method != "totp" {
 				return identity.ForbiddenError{}
 			}
 			return mfapg.RequireActionPrimarySessionFactors(ctx, w, p, command, factor, c.targetFactorVersion)

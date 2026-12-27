@@ -31,25 +31,27 @@ type DeletionPlanConfig struct {
 	Profile organization.DeletionPreparationConfig
 	Primary *passwordpg.ActionPrimarySource
 	// TOTPPrimary is the TOTP-enrolled owner's delete proof: a one-use,
-	// action-bound TOTP step-up, as for archive and restore. It is required
-	// exactly when the contributor admits password/TOTP sessions
-	// (ContributorConfig.MFAPassword) and must match the delete action and
-	// Profile.ProofAudience.
+	// action-bound TOTP step-up. It is required exactly when the contributor
+	// admits password/MFA sessions (ContributorConfig.MFAPassword), must be a
+	// TOTP source (an OTP source is refused: deletion stays TOTP-only) and
+	// must match the delete action and Profile.ProofAudience.
 	TOTPPrimary *passwordpg.ActionPrimarySource
 }
 
 // validDeletionPrimaries requires a password Primary, and a TOTPPrimary that
-// is a TOTP source for the delete action and audience exactly when the
-// contributor admits password/TOTP sessions.
+// is a TOTP source (never an OTP one) for the delete action and audience
+// exactly when the contributor admits password/MFA sessions.
 func validDeletionPrimaries(mfa bool, c DeletionPlanConfig) bool {
 	if c.Primary == nil || c.Primary.TOTP() || mfa != (c.TOTPPrimary != nil) {
 		return false
 	}
-	return c.TOTPPrimary == nil || c.TOTPPrimary.TOTP() && c.TOTPPrimary.Matches(string(organization.Delete), c.Profile.ProofAudience)
+	return c.TOTPPrimary == nil || c.TOTPPrimary.FactorMethod() == "totp" && c.TOTPPrimary.Matches(string(organization.Delete), c.Profile.ProofAudience)
 }
 
 // deletionPrimary selects the delete proof profile for the actor's factor
-// state: the TOTP step-up for a TOTP-enrolled owner, else the password proof.
+// state: the TOTP step-up for an MFA-enrolled owner (deletion stays
+// TOTP-only, so an OTP-only owner's proof is refused), else the password
+// proof.
 func (c DeletionPlanConfig) deletionPrimary(enrolled bool) *passwordpg.ActionPrimarySource {
 	if enrolled {
 		return c.TOTPPrimary

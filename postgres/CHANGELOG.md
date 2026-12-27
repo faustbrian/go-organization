@@ -11,7 +11,9 @@
   restored, and a kind without a profile is refused, never another. These
   actions now admit sessions completed by TOTP, OTP or a security key and
   fence that session factor
-  (`mfapostgres.RequireActionPrimarySessionFactors`).
+  (`mfapostgres.RequireActionPrimarySessionFactors`). Deletion stays
+  TOTP-only: its Work refuses OTP and security-key sessions, and
+  `DeletionPlanConfig.TOTPPrimary` must be a TOTP source.
 
 - Breaking: `DeletionClosureConfig.ConsumerKeys` is required. It names each
   consumer's own evidence keys (current and retained, at most 64), and
