@@ -256,6 +256,14 @@ func TestDeletionClosureOfAHeldOrganizationKeepsItArchived(t *testing.T) {
 	if err := s.AcknowledgeOrganization(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation, consumerEvidenceKey("organization")); !errors.Is(err, organization.ErrConflict) {
 		t.Fatal("an archived-held cascade took the organization's acknowledgement", err)
 	}
+	// It is no longer pending: a reconciler finds no admission event to run
+	// consumers under, and a repeat close answers the same closure.
+	if _, _, err := s.AdmissionEvent(f.ctx, identity.TenantID(d.tenant), metadataOrganization, cascade.CascadeID, cascade.Generation); !errors.Is(err, organization.ErrConflict) {
+		t.Fatal("an archived-held cascade still reported its admission event", err)
+	}
+	if again, err := d.close(t, s, cascade); err != nil || again.Status != organization.CascadeArchivedHeld {
+		t.Fatal("a repeat close did not answer the archived-held closure", again.Status, err)
+	}
 }
 
 func TestDeletionClosureFencesAcknowledgementsAndAuthority(t *testing.T) {

@@ -231,7 +231,9 @@ VALUES($1,$2,$3,$4::numeric,$5,$6,$7::numeric,$8,$9,$10,$11,$12::numeric,$13,$14
 
 // AdmissionEvent returns the lifecycle event every acknowledgement of the
 // pending cascade must name: its profile and the hex canonical digest of the
-// admission's outbox event. It is unavailable once the cascade is not pending.
+// admission's outbox event. It is unavailable once the cascade is not pending:
+// the admitted cascade row never changes, so a closure, deleted or
+// archived-held, ends it.
 func (s *DeletionClosureService) AdmissionEvent(ctx context.Context, tenant identity.TenantID, org organization.ID, cascade organization.CascadeID, generation uint64) (identity.LifecycleEventProfileV1, string, error) {
 	if ctx == nil || s == nil || !scope(string(tenant)) || !scope(string(org)) || generation == 0 {
 		return "", "", organization.ErrInvalidInput
@@ -239,7 +241,8 @@ func (s *DeletionClosureService) AdmissionEvent(ctx context.Context, tenant iden
 	var event string
 	err := s.operations.source.participant.repository.pool.Raw().QueryRow(ctx, `SELECT encode(b.canonical_sha256,'hex') FROM organization.deletion_cascades d
 JOIN public.identity_outbox_bindings b ON b.tenant_id=d.tenant_id AND b.command_id=decode(translate(d.command_id,'-_','+/')||'==','base64') AND b.event_index=0
-WHERE d.tenant_id=$1 AND d.organization_id=$2 AND d.cascade_id=$3 AND d.generation=$4::numeric AND d.status=5`,
+WHERE d.tenant_id=$1 AND d.organization_id=$2 AND d.cascade_id=$3 AND d.generation=$4::numeric AND d.status=5
+ AND NOT EXISTS(SELECT 1 FROM organization.deletion_closures c WHERE c.tenant_id=d.tenant_id AND c.organization_id=d.organization_id)`,
 		string(tenant), string(org), string(cascade), strconv.FormatUint(generation, 10)).Scan(&event)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", organization.ErrConflict

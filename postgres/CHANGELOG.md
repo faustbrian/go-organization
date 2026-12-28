@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `DeletionClosureService.AdmissionEvent` refuses a closed cascade with
+  `ErrConflict`, archived-held as well as deleted. It returned the event of
+  any admitted cascade, so a reconciler re-ran the consumers a held
+  deletion closed without, and their acknowledgements failed as conflicts
+  instead of the repeat answering its closure.
+
 - Add `DeletionPlanConfig.OTPPrimary`: with `MFAPassword`, an OTP-enrolled
   owner retains a deletion plan and deletes the organization with a
   delete-bound OTP step-up proof
