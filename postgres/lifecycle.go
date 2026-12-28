@@ -82,14 +82,13 @@ func (p *Contributor) lifecyclePrimaries(op organization.Operation) (password, t
 	if p == nil || p.config.Lifecycle.Version != 1 {
 		return nil, nil, nil
 	}
-	switch op {
-	case organization.Archive:
+	if op == organization.Archive {
 		return p.config.ArchivePrimary, p.config.ArchiveTOTPPrimary, p.config.ArchiveOTPPrimary
-	case organization.Restore:
-		return p.config.RestorePrimary, p.config.RestoreTOTPPrimary, p.config.RestoreOTPPrimary
-	default:
-		return nil, nil, nil
 	}
+	if op == organization.Restore {
+		return p.config.RestorePrimary, p.config.RestoreTOTPPrimary, p.config.RestoreOTPPrimary
+	}
+	return nil, nil, nil
 }
 
 // lifecyclePrimary is the operation's password profile.
