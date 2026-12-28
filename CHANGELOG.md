@@ -9,10 +9,8 @@
 
 - A completed password/MFA session (TOTP, OTP or security key, with
   `MFAPassword`) may present a TOTP or an OTP step-up proof for archive,
-  restore and owner transfer; the proof's kind selects the native profile.
-  Deletion stays TOTP-only: it admits only a password/TOTP session with a
-  TOTP step-up proof, and refuses OTP and security-key sessions and OTP
-  proofs.
+  restore, owner transfer and deletion; the proof's kind selects the native
+  profile.
 
 - `DeletionPreparer` admits a completed password/TOTP session's delete-bound
   TOTP step-up (multi-factor, purpose `identity.organization.delete`) when
@@ -23,8 +21,7 @@
 - `Config.MFAPassword` authenticates password sessions completed with OTP
   or a security key, beside TOTP; recovery-code sessions stay denied.
   Owner transfer, archive and restore take a TOTP or OTP step-up proof
-  from any such session (see above); delete still requires a password/TOTP
-  session and its TOTP step-up proof.
+  from any such session, and so does delete (see above).
 
 - `Config.Passkey` authenticates passkey sessions and completed
   passkey/TOTP sessions for membership and invitation operations; the native
