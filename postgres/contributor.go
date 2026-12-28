@@ -59,6 +59,14 @@ type ContributorConfig struct {
 	// command uses the profile of its proof's factor kind, never another;
 	// a kind without a profile is refused.
 	ArchiveOTPPrimary, RestoreOTPPrimary, OwnerTransferOTPPrimary *passwordpg.ActionPrimarySource
+	// ArchiveSecurityKeyPrimary, RestoreSecurityKeyPrimary and
+	// OwnerTransferSecurityKeyPrimary optionally select a security-key
+	// enrolled owner's profile for the same operations: a one-use
+	// action-bound security-key step-up proof that is also bound to the
+	// command's organization
+	// (mfapostgres.NewOrganizationActionSecurityKeyFactorSource). They follow
+	// the OTP profiles' rules.
+	ArchiveSecurityKeyPrimary, RestoreSecurityKeyPrimary, OwnerTransferSecurityKeyPrimary *passwordpg.ActionPrimarySource
 	// MFAPassword opts into password sessions completed with TOTP, OTP or a
 	// security key for every mutation admitted here: Work fences the
 	// session's original factor and generation beside the actor's password

@@ -234,21 +234,24 @@ func TestMFAPasswordAdmitsTOTPOwnerProfiles(t *testing.T) {
 }
 
 func TestOrganizationActionPrimaryFollowsTheProofKind(t *testing.T) {
-	password, totp, otp := &passwordpg.ActionPrimarySource{}, &passwordpg.ActionPrimarySource{}, &passwordpg.ActionPrimarySource{}
+	password, totp, otp, key := &passwordpg.ActionPrimarySource{}, &passwordpg.ActionPrimarySource{}, &passwordpg.ActionPrimarySource{}, &passwordpg.ActionPrimarySource{}
 	for _, c := range []struct {
 		enrolled bool
 		method   string
 		want     *passwordpg.ActionPrimarySource
 	}{
-		{true, "totp", totp}, {true, "otp", otp}, {true, "password", nil}, {true, "security-key", nil}, {true, "", nil},
+		{true, "totp", totp}, {true, "otp", otp}, {true, "security-key", key}, {true, "password", nil}, {true, "passkey", nil}, {true, "", nil},
 		{false, "password", password}, {false, "totp", password},
 	} {
-		if got := preparedPrimary(c.enrolled, c.method, password, totp, otp); got != c.want {
+		if got := preparedPrimary(c.enrolled, c.method, password, totp, otp, key); got != c.want {
 			t.Fatal("wrong profile for the proof kind", c.enrolled, c.method)
 		}
 	}
-	if factorPrimary("otp", totp, nil) != nil || factorPrimary("totp", nil, otp) != nil {
-		t.Fatal("a missing profile fell back to the other factor kind")
+	if preparedPrimary(true, "security-key", password, totp, otp, nil) != nil {
+		t.Fatal("a security-key proof used another kind's profile")
+	}
+	if factorPrimary("otp", totp, nil, key) != nil || factorPrimary("totp", nil, otp, key) != nil || factorPrimary("security-key", totp, otp, nil) != nil {
+		t.Fatal("a missing profile fell back to another factor kind")
 	}
 }
 
@@ -314,5 +317,9 @@ func TestDeletionPrimariesFollowMFAPassword(t *testing.T) {
 	}
 	if (DeletionPlanConfig{Primary: password, TOTPPrimary: totp}).deletionPrimary(true, "otp") != nil {
 		t.Fatal("an OTP delete proof used another kind's profile")
+	}
+	key := &passwordpg.ActionPrimarySource{}
+	if (DeletionPlanConfig{Primary: password, SecurityKeyPrimary: key}).deletionPrimary(true, "security-key") != key || (DeletionPlanConfig{Primary: password, TOTPPrimary: totp, OTPPrimary: otp}).deletionPrimary(true, "security-key") != nil {
+		t.Fatal("the security-key delete proof does not select exactly its own profile")
 	}
 }

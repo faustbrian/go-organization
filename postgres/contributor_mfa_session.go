@@ -52,12 +52,15 @@ func requireActorSessionFactor(ctx context.Context, w kernel.Work, owner kernel.
 }
 
 // mfaPasswordProfileConflict reports MFAPassword combined with a profile that
-// stays single-factor: owner transfer or lifecycle without a TOTP or OTP
-// profile for each operation. Active organization and active team admit
+// stays single-factor: owner transfer or lifecycle without a TOTP, OTP or
+// security-key profile for each operation. Active organization and active team admit
 // password/MFA sessions.
 func mfaPasswordProfileConflict(c ContributorConfig) bool {
-	none := func(totp, otp *passwordpg.ActionPrimarySource) bool { return totp == nil && otp == nil }
-	return c.MFAPassword && (c.OwnerTransferPrimary != nil && none(c.OwnerTransferTOTPPrimary, c.OwnerTransferOTPPrimary) || c.Lifecycle.Version != 0 && (none(c.ArchiveTOTPPrimary, c.ArchiveOTPPrimary) || none(c.RestoreTOTPPrimary, c.RestoreOTPPrimary)))
+	none := func(totp, otp, securityKey *passwordpg.ActionPrimarySource) bool {
+		return totp == nil && otp == nil && securityKey == nil
+	}
+	return c.MFAPassword && (c.OwnerTransferPrimary != nil && none(c.OwnerTransferTOTPPrimary, c.OwnerTransferOTPPrimary, c.OwnerTransferSecurityKeyPrimary) ||
+		c.Lifecycle.Version != 0 && (none(c.ArchiveTOTPPrimary, c.ArchiveOTPPrimary, c.ArchiveSecurityKeyPrimary) || none(c.RestoreTOTPPrimary, c.RestoreOTPPrimary, c.RestoreSecurityKeyPrimary)))
 }
 
 // originalOrganizationSessionAdmission derives the original expectations of a
@@ -75,9 +78,9 @@ func originalOrganizationSessionAdmission(c ContributorConfig, record session.Se
 	return sessionpg.OriginalOrganizationMFAPasswordSessionAdmission(c.Profile, record, b)
 }
 
-// validTOTPPrimaries requires each TOTP profile to be a TOTP source, and each
-// OTP profile an OTP source, for its exact operation and audience, beside
-// its password profile, with MFAPassword.
+// validTOTPPrimaries requires each factor profile to be a source of its own
+// kind (TOTP, OTP or security key) for its exact operation and audience,
+// beside its password profile, with MFAPassword.
 func validTOTPPrimaries(c ContributorConfig) bool {
 	for _, p := range []struct {
 		factor, password *passwordpg.ActionPrimarySource
@@ -91,6 +94,9 @@ func validTOTPPrimaries(c ContributorConfig) bool {
 		{c.ArchiveOTPPrimary, c.ArchivePrimary, "otp", organization.Archive, c.Lifecycle.ProofAudience},
 		{c.RestoreOTPPrimary, c.RestorePrimary, "otp", organization.Restore, c.Lifecycle.ProofAudience},
 		{c.OwnerTransferOTPPrimary, c.OwnerTransferPrimary, "otp", organization.OwnerTransfer, ""},
+		{c.ArchiveSecurityKeyPrimary, c.ArchivePrimary, "security-key", organization.Archive, c.Lifecycle.ProofAudience},
+		{c.RestoreSecurityKeyPrimary, c.RestorePrimary, "security-key", organization.Restore, c.Lifecycle.ProofAudience},
+		{c.OwnerTransferSecurityKeyPrimary, c.OwnerTransferPrimary, "security-key", organization.OwnerTransfer, ""},
 	} {
 		if p.factor == nil {
 			continue
@@ -106,13 +112,16 @@ func validTOTPPrimaries(c ContributorConfig) bool {
 }
 
 // factorPrimary is the factor-backed profile for a proof of method: the
-// TOTP or the OTP profile, never the other and never the password one.
-func factorPrimary(method string, totp, otp *passwordpg.ActionPrimarySource) *passwordpg.ActionPrimarySource {
+// TOTP, OTP or security-key profile, never another kind's and never the
+// password one.
+func factorPrimary(method string, totp, otp, securityKey *passwordpg.ActionPrimarySource) *passwordpg.ActionPrimarySource {
 	switch method {
 	case "totp":
 		return totp
 	case "otp":
 		return otp
+	case "security-key":
+		return securityKey
 	default:
 		return nil
 	}
@@ -121,9 +130,9 @@ func factorPrimary(method string, totp, otp *passwordpg.ActionPrimarySource) *pa
 // preparedPrimary selects a new command's profile: an MFA-enrolled actor's
 // proof selects the factor profile of its kind, and an unenrolled actor
 // uses the password profile.
-func preparedPrimary(enrolled bool, proofMethod string, password, totp, otp *passwordpg.ActionPrimarySource) *passwordpg.ActionPrimarySource {
+func preparedPrimary(enrolled bool, proofMethod string, password, totp, otp, securityKey *passwordpg.ActionPrimarySource) *passwordpg.ActionPrimarySource {
 	if enrolled {
-		return factorPrimary(proofMethod, totp, otp)
+		return factorPrimary(proofMethod, totp, otp, securityKey)
 	}
 	return password
 }
@@ -132,15 +141,15 @@ func preparedPrimary(enrolled bool, proofMethod string, password, totp, otp *pas
 // method it retains: a factor proof restores through that factor's
 // profile, a password proof through the password profile when its
 // original session was single-factor.
-func restoredPrimary(record session.Session, command identity.Command, password, totp, otp *passwordpg.ActionPrimarySource) *passwordpg.ActionPrimarySource {
+func restoredPrimary(record session.Session, command identity.Command, password, totp, otp, securityKey *passwordpg.ActionPrimarySource) *passwordpg.ActionPrimarySource {
 	method, err := passwordpg.ActionPrimaryCommandProofMethod(command)
 	if err != nil {
 		return nil
 	}
-	if primary := factorPrimary(method, totp, otp); primary != nil {
+	if primary := factorPrimary(method, totp, otp, securityKey); primary != nil {
 		return primary
 	}
-	if record.MFAAuthentication() != (session.MFAAuthentication{}) || method == "totp" || method == "otp" {
+	if record.MFAAuthentication() != (session.MFAAuthentication{}) || method == "totp" || method == "otp" || method == "security-key" {
 		return nil
 	}
 	return password

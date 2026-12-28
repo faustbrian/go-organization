@@ -39,19 +39,23 @@ type DeletionPlanConfig struct {
 	// and match the delete action and Profile.ProofAudience. A command uses
 	// the profile of its proof's kind; a kind without a profile is refused.
 	TOTPPrimary, OTPPrimary *passwordpg.ActionPrimarySource
+	// SecurityKeyPrimary is a security-key enrolled owner's delete proof
+	// (mfapostgres.NewOrganizationActionSecurityKeyFactorSource), bound to
+	// the deleted organization. It follows TOTPPrimary and OTPPrimary's rules.
+	SecurityKeyPrimary *passwordpg.ActionPrimarySource
 }
 
 // validDeletionPrimaries requires a password Primary, and with MFAPassword at
 // least one factor profile, each a source of its own kind for the delete
 // action and audience; without MFAPassword there is none.
 func validDeletionPrimaries(mfa bool, c DeletionPlanConfig) bool {
-	if c.Primary == nil || c.Primary.TOTP() || mfa != (c.TOTPPrimary != nil || c.OTPPrimary != nil) {
+	if c.Primary == nil || c.Primary.TOTP() || mfa != (c.TOTPPrimary != nil || c.OTPPrimary != nil || c.SecurityKeyPrimary != nil) {
 		return false
 	}
 	for _, p := range []struct {
 		source *passwordpg.ActionPrimarySource
 		method string
-	}{{c.TOTPPrimary, "totp"}, {c.OTPPrimary, "otp"}} {
+	}{{c.TOTPPrimary, "totp"}, {c.OTPPrimary, "otp"}, {c.SecurityKeyPrimary, "security-key"}} {
 		if p.source != nil && (p.source.FactorMethod() != p.method || !p.source.Matches(string(organization.Delete), c.Profile.ProofAudience)) {
 			return false
 		}
@@ -63,7 +67,7 @@ func validDeletionPrimaries(mfa bool, c DeletionPlanConfig) bool {
 // MFA-enrolled owner's proof selects the factor profile of its kind, else
 // the password proof.
 func (c DeletionPlanConfig) deletionPrimary(enrolled bool, proofMethod string) *passwordpg.ActionPrimarySource {
-	return preparedPrimary(enrolled, proofMethod, c.Primary, c.TOTPPrimary, c.OTPPrimary)
+	return preparedPrimary(enrolled, proofMethod, c.Primary, c.TOTPPrimary, c.OTPPrimary, c.SecurityKeyPrimary)
 }
 
 // DeletionPlanRequest selects one original scoped request and plan generation.

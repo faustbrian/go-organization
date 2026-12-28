@@ -225,7 +225,7 @@ func (p *Contributor) restoreDeletion(ctx context.Context, c nativeCommand, comm
 		return passwordpg.ActionPrimaryAdmission{}, identity.ForbiddenError{}
 	}
 	config := p.deletionAdmission.owner.config
-	primary := restoredPrimary(c.original, command, config.Primary, config.TOTPPrimary, config.OTPPrimary)
+	primary := restoredPrimary(c.original, command, config.Primary, config.TOTPPrimary, config.OTPPrimary, config.SecurityKeyPrimary)
 	if primary == nil {
 		return passwordpg.ActionPrimaryAdmission{}, identity.ForbiddenError{}
 	}

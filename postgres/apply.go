@@ -528,7 +528,7 @@ func (p *Contributor) RecoverParticipant(ctx context.Context, w kernel.RecoveryW
 		if err != nil {
 			return kernel.RecoveryUnknown, err
 		}
-		for _, factor := range []*passwordpg.ActionPrimarySource{p.config.OwnerTransferTOTPPrimary, p.config.OwnerTransferOTPPrimary} {
+		for _, factor := range []*passwordpg.ActionPrimarySource{p.config.OwnerTransferTOTPPrimary, p.config.OwnerTransferOTPPrimary, p.config.OwnerTransferSecurityKeyPrimary} {
 			if factor == nil {
 				continue
 			}

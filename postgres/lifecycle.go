@@ -77,23 +77,24 @@ func (s *Service) PrepareRestore(ctx context.Context, r organization.LifecycleRe
 	return s.prepareLifecycle(ctx, r, network, organization.Restore)
 }
 
-// lifecyclePrimaries are the operation's password, TOTP and OTP profiles.
-func (p *Contributor) lifecyclePrimaries(op organization.Operation) (password, totp, otp *passwordpg.ActionPrimarySource) {
+// lifecyclePrimaries are the operation's password, TOTP, OTP and
+// security-key profiles.
+func (p *Contributor) lifecyclePrimaries(op organization.Operation) (password, totp, otp, securityKey *passwordpg.ActionPrimarySource) {
 	if p == nil || p.config.Lifecycle.Version != 1 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if op == organization.Archive {
-		return p.config.ArchivePrimary, p.config.ArchiveTOTPPrimary, p.config.ArchiveOTPPrimary
+		return p.config.ArchivePrimary, p.config.ArchiveTOTPPrimary, p.config.ArchiveOTPPrimary, p.config.ArchiveSecurityKeyPrimary
 	}
 	if op == organization.Restore {
-		return p.config.RestorePrimary, p.config.RestoreTOTPPrimary, p.config.RestoreOTPPrimary
+		return p.config.RestorePrimary, p.config.RestoreTOTPPrimary, p.config.RestoreOTPPrimary, p.config.RestoreSecurityKeyPrimary
 	}
-	return nil, nil, nil
+	return nil, nil, nil, nil
 }
 
 // lifecyclePrimary is the operation's password profile.
 func (p *Contributor) lifecyclePrimary(op organization.Operation) *passwordpg.ActionPrimarySource {
-	password, _, _ := p.lifecyclePrimaries(op)
+	password, _, _, _ := p.lifecyclePrimaries(op)
 	return password
 }
 
@@ -128,8 +129,8 @@ func (s *Service) prepareLifecycle(ctx context.Context, r organization.Lifecycle
 	if e != nil {
 		return PreparedCommand{}, storageError(bounded, e)
 	}
-	password, totp, otp := s.participant.lifecyclePrimaries(op)
-	primary := preparedPrimary(enrolled, x.LifecycleProof.Proof.Method, password, totp, otp)
+	password, totp, otp, securityKey := s.participant.lifecyclePrimaries(op)
+	primary := preparedPrimary(enrolled, x.LifecycleProof.Proof.Method, password, totp, otp, securityKey)
 	if primary == nil || version == 0 {
 		return PreparedCommand{}, organization.ErrForbidden
 	}
@@ -148,8 +149,8 @@ func (s *Service) prepareLifecycle(ctx context.Context, r organization.Lifecycle
 }
 
 func (p *Contributor) restoreLifecycle(ctx context.Context, c nativeCommand, command identity.Command) (passwordpg.ActionPrimaryAdmission, error) {
-	password, totp, otp := p.lifecyclePrimaries(c.operation)
-	primary := restoredPrimary(c.original, command, password, totp, otp)
+	password, totp, otp, securityKey := p.lifecyclePrimaries(c.operation)
+	primary := restoredPrimary(c.original, command, password, totp, otp, securityKey)
 	if primary == nil {
 		return passwordpg.ActionPrimaryAdmission{}, identity.ForbiddenError{}
 	}

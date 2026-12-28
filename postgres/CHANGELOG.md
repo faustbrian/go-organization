@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add `ArchiveSecurityKeyPrimary`, `RestoreSecurityKeyPrimary`,
+  `OwnerTransferSecurityKeyPrimary` and `DeletionPlanConfig.SecurityKeyPrimary`:
+  a security-key enrolled owner's profile for each organization owner
+  action, built on `mfapostgres.NewOrganizationActionSecurityKeyFactorSource`.
+  A command selects and restores the profile of exactly its proof's kind
+  (TOTP, OTP or security key); a kind without a profile is refused. The
+  security-key proof is also bound to the command's organization record.
+
 - `DeletionClosureService.AdmissionEvent` refuses a closed cascade with
   `ErrConflict`, archived-held as well as deleted. It returned the event of
   any admitted cascade, so a reconciler re-ran the consumers a held
