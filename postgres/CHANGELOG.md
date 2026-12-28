@@ -46,7 +46,8 @@
   key, beside TOTP, for membership, invitation, role, team and team
   selection actors; Work fences the session's own factor through
   go-identity's `RequireOrganizationActorSessionFactor`. Recovery-code
-  sessions still deny. Owner transfer and lifecycle step-up stay TOTP-only.
+  sessions still deny. Owner transfer, lifecycle and deletion step-ups
+  take TOTP or OTP profiles (see above).
 
 - Add `Repository.ObserveDeletionPending` and `RequireDeletionPending`, the
   fence a service actor working on a deleted organization's data holds in
