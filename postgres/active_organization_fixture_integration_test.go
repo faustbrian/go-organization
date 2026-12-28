@@ -35,6 +35,7 @@ import (
 	emailhttp "github.com/faustbrian/go-identity/http/email"
 	passwordhttp "github.com/faustbrian/go-identity/http/password"
 	sessionhttp "github.com/faustbrian/go-identity/http/session"
+	otppg "github.com/faustbrian/go-identity/otp/postgres"
 	password "github.com/faustbrian/go-identity/password"
 	passwordpg "github.com/faustbrian/go-identity/password/postgres"
 	kernel "github.com/faustbrian/go-identity/postgres"
@@ -514,10 +515,16 @@ func newActiveOrganizationFixture(t *testing.T) *activeOrganizationFixture {
 	if e != nil {
 		t.Fatal(e)
 	}
+	// The pinned OTP send owner requires decoy challenge storage, which the
+	// pinned Reference graph does not install yet.
+	decoySteps, e := (otppg.DecoyChallengeMigrationSource{Schema: "otp_store", Version: 1}).Load(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
 	for _, extension := range []struct {
 		namespace string
 		steps     []migrations.Migration
-	}{{"identity_password_change_kernel", kernelSteps[len(kernelSteps)-1:]}, {"identity_risk_lockouts", riskSteps[len(riskSteps)-1:]}, {"organization", orgSteps}} {
+	}{{"identity_password_change_kernel", kernelSteps[len(kernelSteps)-1:]}, {"identity_risk_lockouts", riskSteps[len(riskSteps)-1:]}, {"organization", orgSteps}, {"otp_decoy", decoySteps}} {
 		backend, e := migrationpg.New(db)
 		if e != nil {
 			t.Fatal(e)
