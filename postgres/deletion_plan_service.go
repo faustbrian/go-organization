@@ -30,33 +30,40 @@ import (
 type DeletionPlanConfig struct {
 	Profile organization.DeletionPreparationConfig
 	Primary *passwordpg.ActionPrimarySource
-	// TOTPPrimary is the TOTP-enrolled owner's delete proof: a one-use,
-	// action-bound TOTP step-up. It is required exactly when the contributor
-	// admits password/MFA sessions (ContributorConfig.MFAPassword), must be a
-	// TOTP source (an OTP source is refused: deletion stays TOTP-only) and
-	// must match the delete action and Profile.ProofAudience.
-	TOTPPrimary *passwordpg.ActionPrimarySource
+	// TOTPPrimary and OTPPrimary are an MFA-enrolled owner's delete proofs: a
+	// one-use, action-bound TOTP step-up (passwordpostgres
+	// NewActionTOTPPrimarySource) or OTP step-up
+	// (mfapostgres.NewOrganizationActionOTPFactorSource). At least one is
+	// required exactly when the contributor admits password/MFA sessions
+	// (ContributorConfig.MFAPassword); each must be a source of its own kind
+	// and match the delete action and Profile.ProofAudience. A command uses
+	// the profile of its proof's kind; a kind without a profile is refused.
+	TOTPPrimary, OTPPrimary *passwordpg.ActionPrimarySource
 }
 
-// validDeletionPrimaries requires a password Primary, and a TOTPPrimary that
-// is a TOTP source (never an OTP one) for the delete action and audience
-// exactly when the contributor admits password/MFA sessions.
+// validDeletionPrimaries requires a password Primary, and with MFAPassword at
+// least one factor profile, each a source of its own kind for the delete
+// action and audience; without MFAPassword there is none.
 func validDeletionPrimaries(mfa bool, c DeletionPlanConfig) bool {
-	if c.Primary == nil || c.Primary.TOTP() || mfa != (c.TOTPPrimary != nil) {
+	if c.Primary == nil || c.Primary.TOTP() || mfa != (c.TOTPPrimary != nil || c.OTPPrimary != nil) {
 		return false
 	}
-	return c.TOTPPrimary == nil || c.TOTPPrimary.FactorMethod() == "totp" && c.TOTPPrimary.Matches(string(organization.Delete), c.Profile.ProofAudience)
+	for _, p := range []struct {
+		source *passwordpg.ActionPrimarySource
+		method string
+	}{{c.TOTPPrimary, "totp"}, {c.OTPPrimary, "otp"}} {
+		if p.source != nil && (p.source.FactorMethod() != p.method || !p.source.Matches(string(organization.Delete), c.Profile.ProofAudience)) {
+			return false
+		}
+	}
+	return true
 }
 
-// deletionPrimary selects the delete proof profile for the actor's factor
-// state: the TOTP step-up for an MFA-enrolled owner (deletion stays
-// TOTP-only, so an OTP-only owner's proof is refused), else the password
-// proof.
-func (c DeletionPlanConfig) deletionPrimary(enrolled bool) *passwordpg.ActionPrimarySource {
-	if enrolled {
-		return c.TOTPPrimary
-	}
-	return c.Primary
+// deletionPrimary selects a new delete command's proof profile: an
+// MFA-enrolled owner's proof selects the factor profile of its kind, else
+// the password proof.
+func (c DeletionPlanConfig) deletionPrimary(enrolled bool, proofMethod string) *passwordpg.ActionPrimarySource {
+	return preparedPrimary(enrolled, proofMethod, c.Primary, c.TOTPPrimary, c.OTPPrimary)
 }
 
 // DeletionPlanRequest selects one original scoped request and plan generation.
@@ -436,7 +443,7 @@ func (p *deletionPlanInvocation) prepare(ctx context.Context, b kernel.RequestKe
 	if err != nil {
 		return nil, storageError(ctx, err)
 	}
-	source := p.owner.config.deletionPrimary(enrolled)
+	source := p.owner.config.deletionPrimary(enrolled, p.request.Proof.Proof.Method)
 	if source == nil || version == 0 {
 		return nil, organization.ErrForbidden
 	}

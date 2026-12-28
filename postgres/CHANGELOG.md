@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add `DeletionPlanConfig.OTPPrimary`: with `MFAPassword`, an OTP-enrolled
+  owner retains a deletion plan and deletes the organization with a
+  delete-bound OTP step-up proof
+  (`mfapostgres.NewOrganizationActionOTPFactorSource`). With `MFAPassword`,
+  deletion needs a TOTP or an OTP profile. A command uses the profile of
+  its proof's kind at retention, at admission and on restore, and deletion
+  Work no longer refuses OTP or security-key sessions.
+
 - Add `ContributorConfig.ArchiveOTPPrimary`, `RestoreOTPPrimary` and
   `OwnerTransferOTPPrimary`: with `MFAPassword`, an OTP-enrolled owner
   archives, restores or transfers ownership with an action-bound OTP

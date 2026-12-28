@@ -64,8 +64,8 @@ type ContributorConfig struct {
 	// session's original factor and generation beside the actor's password
 	// and policy. Single-factor password sessions stay admitted and
 	// recovery-code sessions deny. Owner transfer and lifecycle need a TOTP
-	// or OTP step-up profile, whose proofs admit any such session. Deletion
-	// admits only password/TOTP sessions with its TOTP profile.
+	// or OTP step-up profile, whose proofs admit any such session, and so
+	// does deletion (DeletionPlanConfig).
 	MFAPassword bool
 	// ActiveOrganization explicitly enables exact-session password/bearer
 	// selection through the session owner's effect. Install that owner's
@@ -936,10 +936,6 @@ func (p *Contributor) admit(ctx context.Context, w kernel.Work, c nativeCommand,
 			// is fenced by its profile.
 			factor, err := c.original.MFAAuthentication().Bindings()
 			if err != nil {
-				return identity.ForbiddenError{}
-			}
-			// Deletion stays TOTP-only until its OTP profile exists.
-			if c.deletion != nil && factor.Method != "totp" {
 				return identity.ForbiddenError{}
 			}
 			return mfapg.RequireActionPrimarySessionFactors(ctx, w, p, command, factor, c.targetFactorVersion)

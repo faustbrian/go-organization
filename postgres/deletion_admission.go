@@ -157,14 +157,14 @@ func (a *deletionAdmissionInvocation) prepare(ctx context.Context, service *Serv
 		return PreparedCommand{}, organization.ErrForbidden
 	}
 	core := service.config.Core
-	// The actor's factor state selects the profile: a TOTP-enrolled owner
-	// proves freshness with the delete-bound TOTP step-up, others with a
-	// password proof. Each profile admits only its own session kind.
+	// The actor's factor state selects the profile: an MFA-enrolled owner
+	// proves freshness with a delete-bound step-up whose factor kind picks
+	// the TOTP or OTP profile, others with a password proof.
 	version, enrolled, err := mfapg.ReadPasswordSigninFactors(ctx, service.participant.repository.pool, in.Binding.TenantID, in.Binding.UserID, core.MaximumDuration)
 	if err != nil {
 		return PreparedCommand{}, storageError(ctx, err)
 	}
-	source := a.owner.config.deletionPrimary(enrolled)
+	source := a.owner.config.deletionPrimary(enrolled, in.Proof.Proof.Method)
 	if source == nil || version == 0 {
 		return PreparedCommand{}, organization.ErrForbidden
 	}
@@ -224,7 +224,8 @@ func (p *Contributor) restoreDeletion(ctx context.Context, c nativeCommand, comm
 	if p.deletionAdmission == nil || p.deletionAdmission.owner == nil {
 		return passwordpg.ActionPrimaryAdmission{}, identity.ForbiddenError{}
 	}
-	primary := p.deletionAdmission.owner.config.deletionPrimary(c.original.MFAAuthentication() != (session.MFAAuthentication{}))
+	config := p.deletionAdmission.owner.config
+	primary := restoredPrimary(c.original, command, config.Primary, config.TOTPPrimary, config.OTPPrimary)
 	if primary == nil {
 		return passwordpg.ActionPrimaryAdmission{}, identity.ForbiddenError{}
 	}

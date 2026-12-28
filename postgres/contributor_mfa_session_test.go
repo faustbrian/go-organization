@@ -295,17 +295,24 @@ func TestDeletionPrimariesFollowMFAPassword(t *testing.T) {
 		mfa    bool
 		config DeletionPlanConfig
 	}{
-		"no password proof":              {false, DeletionPlanConfig{}},
-		"MFAPassword without TOTP":       {true, DeletionPlanConfig{Primary: password}},
-		"TOTP without MFAPassword":       {false, DeletionPlanConfig{Primary: password, TOTPPrimary: other}},
-		"TOTP profile not a TOTP source": {true, DeletionPlanConfig{Primary: password, TOTPPrimary: other}},
+		"no password proof":               {false, DeletionPlanConfig{}},
+		"MFAPassword without a factor":    {true, DeletionPlanConfig{Primary: password}},
+		"TOTP without MFAPassword":        {false, DeletionPlanConfig{Primary: password, TOTPPrimary: other}},
+		"OTP without MFAPassword":         {false, DeletionPlanConfig{Primary: password, OTPPrimary: other}},
+		"TOTP profile not a TOTP source":  {true, DeletionPlanConfig{Primary: password, TOTPPrimary: other}},
+		"OTP profile not an OTP source":   {true, DeletionPlanConfig{Primary: password, OTPPrimary: other}},
+		"both profiles, neither a factor": {true, DeletionPlanConfig{Primary: password, TOTPPrimary: other, OTPPrimary: other}},
 	} {
 		if validDeletionPrimaries(c.mfa, c.config) {
 			t.Fatal("deletion primaries accepted", name)
 		}
 	}
-	selected := DeletionPlanConfig{Primary: password, TOTPPrimary: other}
-	if selected.deletionPrimary(false) != password || selected.deletionPrimary(true) != other {
-		t.Fatal("the delete proof profile does not follow the actor's factor state")
+	totp, otp := &passwordpg.ActionPrimarySource{}, &passwordpg.ActionPrimarySource{}
+	selected := DeletionPlanConfig{Primary: password, TOTPPrimary: totp, OTPPrimary: otp}
+	if selected.deletionPrimary(false, "password") != password || selected.deletionPrimary(true, "totp") != totp || selected.deletionPrimary(true, "otp") != otp || selected.deletionPrimary(true, "password") != nil {
+		t.Fatal("the delete proof profile does not follow the actor's factor state and proof kind")
+	}
+	if (DeletionPlanConfig{Primary: password, TOTPPrimary: totp}).deletionPrimary(true, "otp") != nil {
+		t.Fatal("an OTP delete proof used another kind's profile")
 	}
 }
