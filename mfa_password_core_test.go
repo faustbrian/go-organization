@@ -162,7 +162,8 @@ func TestCoreServiceRefusesOtherSessionProfilesEvenWhenSelected(t *testing.T) {
 
 // mfaDeletionPreparationFixture prepares the policy fixture's archived
 // organization for deletion through a core Service that authenticates a
-// completed password/TOTP session, with a TOTP step-up for delete.
+// completed password/TOTP session, with a TOTP step-up for delete; use
+// mfaDeletionPreparationFixtureFor for other completing factors.
 func mfaDeletionPreparationFixture(t *testing.T) (*organization.DeletionPreparer, organization.DeletionPrepareRequest, *policyOwner) {
 	t.Helper()
 	return mfaDeletionPreparationFixtureFor(t, "totp")
@@ -270,19 +271,27 @@ func TestDeletionPreparationRefusesTOTPStepUpForSingleFactorSessions(t *testing.
 	}
 }
 
-// Deletion stays TOTP-only: OTP and security-key completed sessions are
-// refused even with a TOTP delete proof, and a TOTP session's OTP delete
-// proof is refused, all before any write.
-func TestDeletionPreparationRefusesOTPAndSecurityKeySessionsAndOTPProofs(t *testing.T) {
-	for _, method := range []string{"otp", "security-key"} {
-		p, req, owner := mfaDeletionPreparationFixtureFor(t, method)
-		if _, err := p.Prepare(t.Context(), req); !errors.Is(err, organization.ErrForbidden) || owner.writes != 0 {
-			t.Fatal("a non-TOTP MFA session prepared deletion", method, err)
+// Deletion follows the owner action rule: a password session completed by
+// TOTP, OTP or a security key prepares deletion with a TOTP or OTP delete
+// step-up, the proof's kind selecting the native profile, without writing.
+// A password proof still needs a single-factor session.
+func TestDeletionPreparationAdmitsTOTPAndOTPProofsForPasswordMFASessions(t *testing.T) {
+	for _, method := range []string{"totp", "otp", "security-key"} {
+		for _, proofMethod := range []string{"totp", "otp"} {
+			p, req, owner := mfaDeletionPreparationFixtureFor(t, method)
+			req.Proof.Proof.Method = proofMethod
+			prepared, err := p.Prepare(t.Context(), req)
+			if err != nil {
+				t.Fatal("a password/MFA owner could not prepare deletion", method, proofMethod, err)
+			}
+			if in, err := prepared.Input(); err != nil || in.Proof != req.Proof || owner.writes != 0 {
+				t.Fatal("step-up preparation changed proof custody or wrote", method, proofMethod, err)
+			}
 		}
 	}
-	p, req, owner := mfaDeletionPreparationFixture(t)
-	req.Proof.Proof.Method = "otp"
+	p, req, owner := mfaDeletionPreparationFixtureFor(t, "otp")
+	req.Proof.Proof.Method, req.Proof.Proof.Assurance = "otp", authentication.AssuranceSingleFactor
 	if _, err := p.Prepare(t.Context(), req); !errors.Is(err, organization.ErrForbidden) || owner.writes != 0 {
-		t.Fatal("an OTP delete proof prepared deletion", err)
+		t.Fatal("a single-factor OTP delete proof prepared deletion", err)
 	}
 }

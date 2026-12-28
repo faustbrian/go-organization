@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Deletion accepts OTP step-up proofs. `DeletionPreparer` admits any
+  completed password/MFA session (TOTP, OTP or security key, with
+  `MFAPassword`) with a TOTP or OTP delete step-up, as archive and restore
+  do. Before, deletion was TOTP-only.
+
 - A completed password/MFA session (TOTP, OTP or security key, with
   `MFAPassword`) may present a TOTP or an OTP step-up proof for archive,
   restore and owner transfer; the proof's kind selects the native profile.

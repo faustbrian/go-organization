@@ -260,8 +260,9 @@ func (p *DeletionPreparer) validProof(observed session.GetResult, proof auth.Rea
 		return false
 	}
 	// As for archive and restore: a single-factor password session proves
-	// with a password proof, and a completed password/TOTP session (with
-	// MFAPassword) with a TOTP step-up whose purpose is the delete action.
+	// with a password proof, and a completed password/MFA session (with
+	// MFAPassword) with a TOTP or OTP step-up whose purpose is the delete
+	// action.
 	b, err := observed.Session.Bindings()
 	return err == nil && p.core.freshActionProof(observed.Session, b, proof, Delete, p.config.ProofAudience, now)
 }
