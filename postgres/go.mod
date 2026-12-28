@@ -34,7 +34,7 @@ require (
 	github.com/faustbrian/go-identity/session v0.0.0-20261225215013-5c7a179770e6
 	github.com/faustbrian/go-identity/session/postgres v0.0.0-20261226055508-fdbe5666f6b9
 	github.com/faustbrian/go-migrations/v3 v3.2.2
-	github.com/faustbrian/go-organization v0.0.0-20261227115028-29f332b84023
+	github.com/faustbrian/go-organization v0.0.0-20261228024532-57df98fa1055
 	github.com/faustbrian/go-password/v2 v2.1.0
 	github.com/faustbrian/go-postgres v1.1.1-0.20260912090843-61261695bcc7
 	github.com/faustbrian/go-secret-envelope/v2 v2.0.3
