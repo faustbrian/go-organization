@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Owner actions accept security-key step-up proofs. Archive, restore,
+  owner transfer and deletion admit a multi-factor `security-key` proof
+  whose purpose is the action, from any completed password/MFA session, as
+  they admit TOTP and OTP proofs; the postgres security-key primaries
+  verify and consume it. Recovery-code proofs stay refused.
+
 - Deletion accepts OTP step-up proofs. `DeletionPreparer` admits any
   completed password/MFA session (TOTP, OTP or security key, with
   `MFAPassword`) with a TOTP or OTP delete step-up, as archive and restore

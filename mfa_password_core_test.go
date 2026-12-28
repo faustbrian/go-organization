@@ -272,12 +272,13 @@ func TestDeletionPreparationRefusesTOTPStepUpForSingleFactorSessions(t *testing.
 }
 
 // Deletion follows the owner action rule: a password session completed by
-// TOTP, OTP or a security key prepares deletion with a TOTP or OTP delete
-// step-up, the proof's kind selecting the native profile, without writing.
+// TOTP, OTP or a security key prepares deletion with a TOTP, OTP or
+// security-key delete step-up, the proof's kind selecting the native
+// profile, without writing.
 // A password proof still needs a single-factor session.
 func TestDeletionPreparationAdmitsTOTPAndOTPProofsForPasswordMFASessions(t *testing.T) {
 	for _, method := range []string{"totp", "otp", "security-key"} {
-		for _, proofMethod := range []string{"totp", "otp"} {
+		for _, proofMethod := range []string{"totp", "otp", "security-key"} {
 			p, req, owner := mfaDeletionPreparationFixtureFor(t, method)
 			req.Proof.Proof.Method = proofMethod
 			prepared, err := p.Prepare(t.Context(), req)
